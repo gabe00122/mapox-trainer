@@ -38,7 +38,7 @@ include = ["mapox_trainer*"]
 exclude = ["config*", "videos*"]
 
 [tool.uv.sources]
-mapox = { git = "https://github.com/gabe00122/mapox", rev = "66e41e0c629c5810c83ab0be0590d55974666dbf" }
+mapox = { git = "https://github.com/gabe00122/mapox", rev = "770ca5f9d9b54d0fa41520cb10562eeecf534b36" }
 
 
 [dependency-groups]
