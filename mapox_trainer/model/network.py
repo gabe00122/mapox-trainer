@@ -284,15 +284,14 @@ class TransformerActorCritic(nnx.Module):
         if ts.task_ids is not None and self.task_embedder is not None:
             x = x + self.task_embedder.encode(jnp.asarray(ts.task_ids))
 
-        if carry is not None:
-            out_carry = []
-            for layer, _carry in zip(self.layers, carry):
-                x, _carry = layer(x, time, _carry)
-                out_carry.append(_carry)
-            carry = tuple(out_carry)
-        else:
-            for layer in self.layers:
-                x, _ = layer(x, time)
+        layer_carry = carry if carry is not None else (None,) * len(self.layers)
+        carry_out = []
+
+        for layer, c in zip(self.layers, layer_carry, strict=True):
+            x, c = layer(x, time, c)
+            carry_out.append(c)
+
+        carry = tuple(carry_out) if carry is not None else None
 
         x = self.output_norm(x)
 
