@@ -1,10 +1,14 @@
-import jax
 from einops import rearrange
 from flax import nnx
 from jax import numpy as jnp
 from jax.typing import DTypeLike
+from jaxtyping import Array, Float, Integer
 
 from mapox_trainer.config import RnnConfig
+from mapox_trainer.types import typechecked
+
+# the GRU's hidden state
+RnnCarry = Float[Array, "B D"]
 
 
 class RnnBlock(nnx.Module):
@@ -25,10 +29,16 @@ class RnnBlock(nnx.Module):
             )
         )
 
-    def initialize_carry(self, batch_size: int, rngs: nnx.Rngs):
+    def initialize_carry(self, batch_size: int, rngs: nnx.Rngs | None) -> RnnCarry:
         return self.rnn.cell.initialize_carry((batch_size, self.d_model), rngs)
 
-    def __call__(self, inputs: jax.Array, seq_pos: jax.Array, carry=None):
+    @typechecked
+    def __call__(
+        self,
+        inputs: Float[Array, "B T D"],
+        seq_pos: Integer[Array, "#B T"],
+        carry: RnnCarry | None = None,
+    ) -> tuple[Float[Array, "B T D"], RnnCarry | None]:
         if carry is not None:
             x = rearrange(inputs, "b t x -> (b t) x")
             carry, x = self.rnn.cell(carry, x)

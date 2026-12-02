@@ -5,6 +5,8 @@ from einops import rearrange
 from flax import nnx
 from flax.nnx.nn.linear import default_embed_init
 from jax import numpy as jnp
+from jax.typing import DTypeLike
+from jaxtyping import Array, Float, Integer
 from mapox import ObservationSpec
 
 from mapox_trainer.config import (
@@ -12,15 +14,18 @@ from mapox_trainer.config import (
     GridCnnObsEncoderConfig,
     LinearObsEncoderConfig,
 )
+from mapox_trainer.types import typechecked
 from mapox_trainer.util import FixedParam
-
 
 # table copies the embedding gradient is spread across before they're summed
 _GRAD_COPIES = 64
 
 
 @partial(jax.custom_vjp, nondiff_argnums=(2,))
-def embedding_lookup(table: jax.Array, ids: jax.Array, dtype) -> jax.Array:
+@typechecked
+def embedding_lookup(
+    table: Float[Array, "Vocab E"], ids: Integer[Array, "*Lead"], dtype: DTypeLike
+) -> Float[Array, "*Lead E"]:
     """`table[ids]` cast to `dtype`, with a privatized scatter for its gradient.
 
     The default gradient of a gather is a scatter-add into the table. Every
@@ -79,7 +84,8 @@ class LinearObsEncoder(nnx.Module):
             rngs=rngs,
         )
 
-    def __call__(self, x) -> jax.Array:
+    @typechecked
+    def __call__(self, x: Float[Array, "*Lead Features"]) -> Float[Array, "*Lead D"]:
         return self.linear(x)
 
 
@@ -140,7 +146,8 @@ class GridCnnObsEncoder(nnx.Module):
 
         self.layers = nnx.List(layers)
 
-    def __call__(self, x: jax.Array) -> jax.Array:
+    @typechecked
+    def __call__(self, x: Integer[Array, "*Lead W H 1"]) -> Float[Array, "*Lead D"]:
         # only supports one channel for now
         assert x.shape[-1] == 1
         x = embedding_lookup(self.embedding[...], x[..., 0], self.dtype)
@@ -195,7 +202,8 @@ class FlattenedObsEncoder(nnx.Module):
             rngs=rngs,
         )
 
-    def __call__(self, x) -> jax.Array:
+    @typechecked
+    def __call__(self, x: Integer[Array, "*Lead W H"]) -> Float[Array, "*Lead D"]:
         x = jax.nn.one_hot(x, self.num_classes, dtype=self.params_dtype)
         x = self.embedding(x)
         x = rearrange(x, "... w h c -> ... (w h c)")

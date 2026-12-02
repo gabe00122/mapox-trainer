@@ -6,6 +6,7 @@ from typing import cast
 import jax
 import jax.numpy as jnp
 from flax import nnx
+from jaxtyping import Array, Float, Float32, Integer
 from mapox import Environment, TimeStep
 from rich.console import Console
 from rich.progress import track
@@ -24,6 +25,7 @@ from mapox_trainer.rollout import (
     RolloutState,
     discounted_episode_return,
 )
+from mapox_trainer.types import typechecked
 from mapox_trainer.util import (
     add_seq_dim,
     count_parameters,
@@ -32,7 +34,10 @@ from mapox_trainer.util import (
 )
 
 
-def explained_variance(values: jax.Array, targets: jax.Array) -> jax.Array:
+@typechecked
+def explained_variance(
+    values: Float[Array, "*Lead"], targets: Float[Array, "*Lead"]
+) -> Float[Array, ""]:
     target_var = jnp.var(targets)
     return jnp.where(
         target_var > 0,
@@ -41,7 +46,8 @@ def explained_variance(values: jax.Array, targets: jax.Array) -> jax.Array:
     )
 
 
-def create_training_logs() -> dict[str, jax.Array]:
+@typechecked
+def create_training_logs() -> dict[str, Float32[Array, ""]]:
     return {
         "rewards": jnp.array(0.0),
         "discounted_return": jnp.array(0.0),
@@ -134,12 +140,13 @@ def evaluate(
     return rollout_state, env_logs, rngs
 
 
+@typechecked
 def ppo_loss(
     model: TransformerActorCritic,
     rollout: RolloutState,
     hypers: PPOConfig,
-    progress: jax.Array,
-):
+    progress: Float[Array, ""],
+) -> tuple[Float[Array, ""], dict[str, Float[Array, ""]]]:
     batch_obs = rollout.obs
     batch_target = rollout.targets
     batch_log_prob = rollout.log_prob
@@ -205,11 +212,12 @@ def ppo_loss(
     return total_loss, logs
 
 
+@typechecked
 def train(
     model: TransformerActorCritic,
     optimizer: nnx.Optimizer,
     rngs: nnx.Rngs,
-    step: jax.Array,
+    step: Integer[Array, ""],
     rollout: Rollout,
     env: Environment,
     config: Config,
@@ -333,7 +341,7 @@ def block_all(xs):
     return jax.tree_util.tree_map(lambda x: x.block_until_ready(), xs)
 
 
-def load_init_weights(model: TransformerActorCritic, experiment: Experiment):
+def load_init_weights(model: nnx.Module, experiment: Experiment):
     """Start `model` from the latest checkpoint of the run named by
     `config.init_from`. The optimizer state is not carried over."""
     name = experiment.config.init_from

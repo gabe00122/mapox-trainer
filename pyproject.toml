@@ -5,12 +5,14 @@ description = "JAX/Flax multi-agent reinforcement learning framework with transf
 readme = "README.md"
 requires-python = ">=3.14"
 dependencies = [
+    "beartype>=0.22",
     "coolname>=4.0.0",
     "distrax>=0.1.5",
     "einops>=0.8.1",
     "flax>=0.10.6",
     "fsspec[gcs]>=2025.5.1",
     "jax>=0.11.1",
+    "jaxtyping>=0.3.11",
     "mapox==0.2.0",
     "matplotlib>=3.10.5",
     "optax>=0.2.4",
@@ -48,3 +50,10 @@ dev = [
 
 [project.scripts]
 pmarl = "mapox_trainer.cli:app"
+
+[tool.pytest.ini_options]
+filterwarnings = [
+    # flax's nnx.State is generic over typing.Hashable, which beartype reports
+    # as deprecated wherever a checked function is annotated with it
+    "ignore::beartype.roar.BeartypeDecorHintPep585DeprecationWarning",
+]

@@ -3,40 +3,43 @@ from typing import NamedTuple
 import jax
 from einops import rearrange
 from jax import numpy as jnp
+from jaxtyping import Array, Bool, Float, Float32, Int32, Integer, Shaped, UInt16
 from mapox import ActionSpec, ObservationSpec, TimeStep
 
 from mapox_trainer.constants import index_type
+from mapox_trainer.types import typechecked
 
 
 class RolloutState(NamedTuple):
     # observation gets plus one because we need to store the next trailing observation
-    obs: jax.Array
-    action_mask: jax.Array
-    actions: jax.Array
-    rewards: jax.Array
-    terminated: jax.Array
-    next_terminated: jax.Array
+    obs: Shaped[Array, "B T *Obs"]
+    action_mask: Bool[Array, "B T A"]
+    actions: UInt16[Array, "B T"]
+    rewards: Float32[Array, "B T"]
+    terminated: Bool[Array, "B T"]
+    next_terminated: Bool[Array, "B T"]
 
-    log_prob: jax.Array
-    values: jax.Array
+    log_prob: Float32[Array, "B T"]
+    values: Float32[Array, "B T+1"]
 
     # these are calculated in the rollout
-    advantages: jax.Array
-    targets: jax.Array
+    advantages: Float32[Array, "B T"]
+    targets: Float32[Array, "B T"]
 
     # these are used as part of the observation
-    last_actions: jax.Array
-    last_rewards: jax.Array
-    task_ids: jax.Array
+    last_actions: UInt16[Array, "B T"]
+    last_rewards: Float32[Array, "B T"]
+    task_ids: Int32[Array, "B T"]
 
 
+@typechecked
 def lambda_returns(
-    rewards: jax.Array,
-    next_terminated: jax.Array,
-    values: jax.Array,
+    rewards: Float[Array, "B T"],
+    next_terminated: Bool[Array, "B T"],
+    values: Float[Array, "B T+1"],
     discount: float,
     gae_lambda: float,
-) -> jax.Array:
+) -> Float[Array, "B T"]:
     """TD(lambda) return for every turn of a (batch, time) rollout.
 
     `values` carries one extra trailing entry, the estimate that bootstraps the
@@ -64,9 +67,10 @@ def lambda_returns(
     return jnp.swapaxes(returns, 0, 1)
 
 
+@typechecked
 def discounted_episode_return(
-    rewards: jax.Array, next_terminated: jax.Array, discount: float
-) -> jax.Array:
+    rewards: Float[Array, "B T"], next_terminated: Bool[Array, "B T"], discount: float
+) -> Float[Array, ""]:
     """Mean discounted return measured from the first turn of each episode.
 
     Built from rewards alone: lambda=1 over a zero value function, so nothing is
@@ -148,14 +152,15 @@ class Rollout:
             ),
         )
 
+    @typechecked
     def store(
         self,
         state: RolloutState,
-        step: jax.Array,
+        step: Integer[Array, ""],
         timestep: TimeStep,
         next_timestep: TimeStep,
-        log_prob: jax.Array,
-        value: jax.Array,
+        log_prob: Float[Array, " B"],
+        value: Float[Array, " B"],
     ) -> RolloutState:
         return state._replace(
             obs=state.obs.at[:, step].set(timestep.obs),

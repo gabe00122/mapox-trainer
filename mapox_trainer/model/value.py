@@ -1,24 +1,29 @@
-from typing import Protocol
+from typing import Protocol, runtime_checkable
 
-import jax
 import optax
 from einops import rearrange
 from flax import nnx
 from jax import numpy as jnp
 from jax.scipy.stats import norm
+from jaxtyping import Array, Float, Float32
 
 from mapox_trainer.config import HlGaussConfig, MseCriticConfig
+from mapox_trainer.types import typechecked
 
 
+@runtime_checkable
 class ValueRepresentation(Protocol):
     def __getitem__(self, idx) -> ValueRepresentation: ...
 
-    def value(self) -> jax.Array: ...
+    def value(self) -> Float[Array, "*Lead"]: ...
 
-    def loss(self, target: jax.Array) -> jax.Array: ...
+    def loss(self, target: Float[Array, "*Lead"]) -> Float[Array, "*Lead"]: ...
 
 
-def calculate_supports(config: HlGaussConfig):
+@typechecked
+def calculate_supports(
+    config: HlGaussConfig,
+) -> tuple[Float32[Array, "1 Edges"], Float32[Array, " Bins"]]:
     support = jnp.linspace(
         config.min, config.max, config.n_logits + 1, dtype=jnp.float32
     )
@@ -29,19 +34,22 @@ def calculate_supports(config: HlGaussConfig):
 
 
 class HlGaussValueRepresentation:
-    def __init__(self, config: HlGaussConfig, logits: jax.Array):
+    @typechecked
+    def __init__(self, config: HlGaussConfig, logits: Float[Array, "*Lead Bins"]):
         self.config = config
         self.logits = logits
 
     def __getitem__(self, idx):
         return HlGaussValueRepresentation(self.config, self.logits[idx])
 
-    def value(self) -> jax.Array:
+    @typechecked
+    def value(self) -> Float[Array, "*Lead"]:
         _, centers = calculate_supports(self.config)
         probs = nnx.softmax(self.logits, axis=-1)
         return (probs * centers).sum(-1)
 
-    def loss(self, target: jax.Array) -> jax.Array:
+    @typechecked
+    def loss(self, target: Float[Array, "B T"]) -> Float[Array, "B T"]:
         b, t = target.shape
         supports, _ = calculate_supports(self.config)
 
@@ -79,22 +87,26 @@ class HlGaussHead(nnx.Module):
             rngs=rngs,
         )
 
-    def __call__(self, x: jax.Array) -> ValueRepresentation:
+    @typechecked
+    def __call__(self, x: Float[Array, "*Lead D"]) -> ValueRepresentation:
         x = self.dense(x).astype(jnp.float32)
         return HlGaussValueRepresentation(self._config, x)
 
 
 class MseValueRepresentation:
-    def __init__(self, values: jax.Array):
+    @typechecked
+    def __init__(self, values: Float[Array, "*Lead"]):
         self.values = values
 
     def __getitem__(self, idx):
         return MseValueRepresentation(self.values[idx])
 
-    def value(self) -> jax.Array:
+    @typechecked
+    def value(self) -> Float[Array, "*Lead"]:
         return self.values
 
-    def loss(self, target: jax.Array) -> jax.Array:
+    @typechecked
+    def loss(self, target: Float[Array, "*Lead"]) -> Float[Array, "*Lead"]:
         return 0.5 * jnp.square(self.values - target)
 
 
@@ -115,6 +127,7 @@ class MseHead(nnx.Module):
             rngs=rngs,
         )
 
-    def __call__(self, x) -> ValueRepresentation:
+    @typechecked
+    def __call__(self, x: Float[Array, "*Lead D"]) -> ValueRepresentation:
         x = self.dense(x).squeeze(axis=-1)
         return MseValueRepresentation(x)

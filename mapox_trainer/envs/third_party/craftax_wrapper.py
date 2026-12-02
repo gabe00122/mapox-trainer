@@ -3,21 +3,24 @@ from typing import Any, Literal, NamedTuple
 
 import jax
 from jax import numpy as jnp
+from jaxtyping import Array, Float32, Int32, Integer
 from mapox import Environment, TimeStep
 from mapox.renderer import GridRenderSettings, GridRenderState
 from mapox.specs import DiscreteActionSpec, ObservationSpec
 from mapox.vocab import Vocabulary
 from pydantic import BaseModel, ConfigDict
 
+from mapox_trainer.types import typechecked
+
 PREPROCESS_SHAPE = (65, 55, 1)
 
 
 class CraftaxWrapperState(NamedTuple):
     cstate: Any
-    time: jax.Array
-    rewards: jax.Array
-    total_rewards: jax.Array
-    total_episodes: jax.Array
+    time: Int32[Array, " 1"]
+    rewards: Float32[Array, ""]
+    total_rewards: Float32[Array, ""]
+    total_episodes: Int32[Array, ""]
 
 
 def rgb2gray(rgb):
@@ -90,8 +93,9 @@ class CraftaxEnvironment(Environment[CraftaxWrapperState]):
     def action_vocab(self) -> Vocabulary:
         raise NotImplementedError("Craftax actions are integer ids, not vocabs")
 
+    @typechecked
     def step(
-        self, state, action: jax.Array, rng_key: jax.Array
+        self, state, action: Integer[Array, " 1"], rng_key: jax.Array
     ) -> tuple[Any, TimeStep]:
         obs, cstate, reward, done, _info = self._env.step(
             rng_key, state.cstate, action.squeeze(-1), self._env_params

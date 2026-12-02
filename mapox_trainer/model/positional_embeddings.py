@@ -1,15 +1,18 @@
-import jax
 from jax import numpy as jnp
+from jaxtyping import Array, Float, Integer
+
+from mapox_trainer.types import typechecked
 
 _MAX_WAVELENGTH = 10_000
 
 
+@typechecked
 def apply_rope(
-    inputs: jax.Array,
-    positions: jax.Array,
+    inputs: Float[Array, "B T Heads HeadDim"],
+    positions: Integer[Array, "#B T"],
     head_dim: int,
     max_wavelength: float = _MAX_WAVELENGTH,
-) -> jax.Array:
+) -> Float[Array, "B T Heads HeadDim"]:
     """Applies RoPE."""
     fraction = 2 * jnp.arange(0, head_dim // 2) / head_dim
     timescale = max_wavelength**fraction
