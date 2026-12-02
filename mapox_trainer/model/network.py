@@ -3,6 +3,7 @@ import jax
 from flax import nnx
 from jax import numpy as jnp
 from jax.typing import DTypeLike
+from jaxtyping import Array, Float, Integer
 from mapox import ObservationSpec, TimeStep
 
 from mapox_trainer.config import (
@@ -14,8 +15,15 @@ from mapox_trainer.config import (
 from mapox_trainer.model.attention import AttentionBlock, KVCache
 from mapox_trainer.model.feed_forward import FFBlock, GLUBlock
 from mapox_trainer.model.observation import create_obs_encoder
-from mapox_trainer.model.rnn import RnnBlock
+from mapox_trainer.model.rnn import RnnBlock, RnnCarry
 from mapox_trainer.model.value import HlGaussHead, MseHead, ValueRepresentation
+from mapox_trainer.types import typechecked
+
+# what a layer carries from one step of a rollout to the next: the key/value
+# cache of its attention, the hidden state of its rnn or, without a history,
+# nothing
+LayerCarry = KVCache | RnnCarry | None
+ModelCarry = tuple[LayerCarry, ...]
 
 
 def get_kernel_init(init_name: str) -> nnx.Initializer:
@@ -33,7 +41,7 @@ def get_kernel_init(init_name: str) -> nnx.Initializer:
             raise ValueError(f"Unknown kernel initializer: {init_name}")
 
 
-def get_dtype(dtype_str: str) -> jnp.dtype:
+def get_dtype(dtype_str: str) -> DTypeLike:
     """Convert a string dtype to an actual dtype."""
     match dtype_str:
         case "float32":
@@ -112,12 +120,18 @@ class TransformerBlock(nnx.Module):
             rngs=rngs,
         )
 
-    def initialize_carry(self, batch_size: int, rngs) -> KVCache | None:
+    def initialize_carry(self, batch_size: int, rngs) -> LayerCarry:
         if self._config.history is None:
             return None
         return self.history.initialize_carry(batch_size, rngs)
 
-    def __call__(self, x, time_steps, carry=None) -> tuple[jax.Array, KVCache | None]:
+    @typechecked
+    def __call__(
+        self,
+        x: Float[Array, "B T D"],
+        time_steps: Integer[Array, "#B T"],
+        carry=None,
+    ) -> tuple[Float[Array, "B T D"], LayerCarry]:
         if self._config.history is not None:
             history_input = self.history_norm(x)
             history_output, carry = self.history(history_input, time_steps, carry)
@@ -150,14 +164,16 @@ class Embedder(nnx.Module):
             dtype=param_dtype,
         )
 
-    def encode(self, x: jax.Array):
+    @typechecked
+    def encode(self, x: Integer[Array, "*Lead"]) -> Float[Array, "*Lead D"]:
         x = jnp.take(self.embedding_table[...], x, axis=0, fill_value=0)
 
         x = jnp.asarray(x, dtype=self.dtype)
         x *= jnp.sqrt(self.embedding_features).astype(self.dtype)
         return x
 
-    def decode(self, x: jax.Array):
+    @typechecked
+    def decode(self, x: Float[Array, "*Lead D"]) -> Float[Array, "*Lead Vocab"]:
         return jnp.dot(x, self.embedding_table.T)
 
 
@@ -252,14 +268,14 @@ class TransformerActorCritic(nnx.Module):
         else:
             self.value_head = MseHead(value_in_dim, value_config, rngs=rngs)
 
-    def initialize_carry(self, batch_size: int, rngs) -> tuple[KVCache | None, ...]:
+    def initialize_carry(self, batch_size: int, rngs) -> ModelCarry:
         return tuple(layer.initialize_carry(batch_size, rngs) for layer in self.layers)
 
+    @typechecked
     def __call__(
-        self, ts: TimeStep, carry=None
-    ) -> tuple[
-        ValueRepresentation, distrax.Categorical, tuple[KVCache | None, ...] | None
-    ]:
+        self, ts: TimeStep, carry: ModelCarry | None = None
+    ) -> tuple[ValueRepresentation, distrax.Categorical, ModelCarry | None]:
+        time = jnp.asarray(ts.time)
         obs_embedding = self.obs_encoder(jnp.asarray(ts.obs))
         reward_embedding = self.reward_encoder(jnp.asarray(ts.reward)[..., None])
         action_embedding = self.action_embedder.encode(jnp.asarray(ts.last_action))
@@ -271,12 +287,12 @@ class TransformerActorCritic(nnx.Module):
         if carry is not None:
             out_carry = []
             for layer, _carry in zip(self.layers, carry):
-                x, _carry = layer(x, ts.time, _carry)
+                x, _carry = layer(x, time, _carry)
                 out_carry.append(_carry)
             carry = tuple(out_carry)
         else:
             for layer in self.layers:
-                x, _ = layer(x, ts.time)
+                x, _ = layer(x, time)
 
         x = self.output_norm(x)
 

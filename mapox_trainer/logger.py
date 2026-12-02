@@ -3,10 +3,10 @@ import json
 import os
 from abc import ABC, abstractmethod
 from pathlib import Path
+from typing import Any
 
 import jax
 import numpy as np
-from flax import nnx
 from rich.console import Console
 from tensorboardX import SummaryWriter
 
@@ -15,7 +15,8 @@ from mapox_trainer.config import Config
 from mapox_trainer.experiment import Experiment
 from mapox_trainer.util import json_normalize
 
-Metrics = dict[str, jax.Array | nnx.Metric]
+# a metric's name to its value, or to a nested dict of more of them
+Metrics = dict[str, Any]
 
 
 class BaseLogger(ABC):
@@ -34,7 +35,7 @@ class MultiLogger(BaseLogger):
     def __init__(self, loggers: list[BaseLogger]) -> None:
         self.loggers = loggers
 
-    def log_dict(self, data: dict, step: int) -> None:
+    def log_dict(self, data: Metrics, step: int) -> None:
         for logger in self.loggers:
             logger.log_dict(data, step)
 
@@ -144,7 +145,7 @@ class JsonLogger(BaseLogger):
 #         wandb.finish()
 
 
-def describe(x: dict) -> dict:
+def describe(x: Any) -> Any:
     if not isinstance(x, jax.Array) or x.size <= 1:
         return x
 

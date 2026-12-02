@@ -2,6 +2,7 @@ from typing import Any, cast
 
 import jax
 from flax import nnx
+from jaxtyping import Array, UInt16
 from mapox import Environment, TimeStep
 from mapox.agent import Agent
 from mapox.envs.rust_env_numpy import RustEnvConfig, RustEnvNumpy, RustVideoConfig
@@ -14,13 +15,15 @@ from mapox_trainer.constants import index_type
 from mapox_trainer.envs import create_env_factory
 from mapox_trainer.experiment import Experiment
 from mapox_trainer.model.network import TransformerActorCritic
+from mapox_trainer.types import typechecked
 from mapox_trainer.util import add_seq_dim
 
 
 @jax.jit(static_argnums=(0,), donate_argnums=(2, 3))
+@typechecked
 def _act(
     model_def, model_params, agent_state, rng_key: jax.Array, timestep: TimeStep
-) -> tuple[jax.Array, Any, jax.Array]:
+) -> tuple[UInt16[Array, " B"], Any, jax.Array]:
     model = nnx.merge(model_def, model_params)
 
     _, policy, agent_state = model(add_seq_dim(timestep), agent_state)
@@ -41,7 +44,8 @@ class MapoxAgent(Agent):
     def __init__(
         self,
         experiment: Experiment,
-        env: Environment,
+        # only its specs are read, which the host-side rust env has as well
+        env: Environment | RustEnvNumpy,
         max_steps: int,
         task_count: int,
         rngs: nnx.Rngs,
@@ -62,7 +66,8 @@ class MapoxAgent(Agent):
         self._model_def, self._model_params = nnx.split(model)
         self._rng_key = rngs.policy()
 
-    def act(self, timestep: TimeStep) -> jax.Array:
+    @typechecked
+    def act(self, timestep: TimeStep) -> UInt16[Array, " B"]:
         actions, self._agent_state, self._rng_key = _act(
             self._model_def,
             self._model_params,

@@ -23,6 +23,7 @@ import pandas as pd
 import typer
 from flax import nnx
 from jax import numpy as jnp
+from jaxtyping import Array, Float, Float32, Integer, UInt16
 from mapox import Environment, EnvironmentConfig, TimeStep
 from rich.console import Console
 from rich.table import Table
@@ -33,6 +34,7 @@ from mapox_trainer.constants import index_type
 from mapox_trainer.envs import create_env_factory
 from mapox_trainer.experiment import Experiment
 from mapox_trainer.model.network import TransformerActorCritic
+from mapox_trainer.types import typechecked
 from mapox_trainer.utils.eval_plot import save_eval_plot
 
 app = typer.Typer(pretty_exceptions_show_locals=False)
@@ -62,7 +64,10 @@ class PolicyGroup:
             lambda x: jnp.broadcast_to(x, (self.count, *x.shape)), carry
         )
 
-    def act(self, state: nnx.State, ts: TimeStep, carry, key: jax.Array):
+    @typechecked
+    def act(
+        self, state: nnx.State, ts: TimeStep, carry, key: jax.Array
+    ) -> tuple[UInt16[Array, "Checkpoints Seats"], Any]:
         """Sample an action for every seat of every checkpoint in the group."""
         graphdef = nnx.graphdef(self.template)
 
@@ -88,7 +93,10 @@ def agents_per_checkpoint(num_slots: int, num_checkpoints: int) -> str:
     return str(most) if fewest == most else f"{fewest} or {most}"
 
 
-def assign_seats(key: jax.Array, num_slots: int, num_checkpoints: int) -> jax.Array:
+@typechecked
+def assign_seats(
+    key: jax.Array, num_slots: int, num_checkpoints: int
+) -> Integer[Array, "Checkpoints Seats"]:
     """Deal the env's slots out between the checkpoints at random, as evenly as
     they go.
 
@@ -125,7 +133,14 @@ def make_league_eval(
     def _rows(tree, start: int, stop: int):
         return jax.tree.map(lambda x: x[start:stop], tree)
 
-    def _round(states: tuple[nnx.State, ...], key: jax.Array):
+    @typechecked
+    def _round(
+        states: tuple[nnx.State, ...], key: jax.Array
+    ) -> tuple[
+        Float32[Array, "Checkpoints Tasks"],
+        Float32[Array, "Checkpoints Tasks"],
+        Float32[Array, "Checkpoints Tasks"],
+    ]:
         seat_key, reset_key, rollout_key = jax.random.split(key, 3)
 
         slot_of_seat = assign_seats(seat_key, env.num_agents, num_checkpoints)
@@ -197,7 +212,14 @@ def make_league_eval(
         )
 
     @jax.jit
-    def _league(states: tuple[nnx.State, ...], key: jax.Array):
+    @typechecked
+    def _league(
+        states: tuple[nnx.State, ...], key: jax.Array
+    ) -> tuple[
+        Float32[Array, "Rounds Checkpoints Tasks"],
+        Float32[Array, "Rounds Checkpoints Tasks"],
+        Float32[Array, "Rounds Checkpoints Tasks"],
+    ]:
         _, stats = jax.lax.scan(
             lambda _, round_key: (None, _round(states, round_key)),
             None,
@@ -308,12 +330,13 @@ def league_env(
     return environment, max_steps
 
 
+@typechecked
 def summarize(
     checkpoints: list[Checkpoint],
     task_names: list[str],
-    total: np.ndarray,
-    total_squares: np.ndarray,
-    count: np.ndarray,
+    total: Float[np.ndarray, "Rounds Checkpoints Tasks"],
+    total_squares: Float[np.ndarray, "Rounds Checkpoints Tasks"],
+    count: Float[np.ndarray, "Rounds Checkpoints Tasks"],
 ) -> pd.DataFrame:
     """One row per checkpoint and task from the league's per-round sums."""
     total = total.astype(np.float64).sum(axis=0)

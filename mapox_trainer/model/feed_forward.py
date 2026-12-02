@@ -5,8 +5,10 @@ import jax
 from flax import nnx
 from jax import numpy as jnp
 from jax.typing import DTypeLike
+from jaxtyping import Array, Float
 
 from mapox_trainer.config import FeedForwardConfig
+from mapox_trainer.types import typechecked
 
 
 def parse_activation_fn(activation_name: str) -> Callable[[jax.Array], jax.Array]:
@@ -52,7 +54,8 @@ class FFBlock(nnx.Module):
         self.up_proj = linear(d_model, config.size, kernel_init=kernel_init)
         self.down_proj = linear(config.size, d_model, kernel_init=nnx.initializers.zeros_init())
 
-    def __call__(self, inputs):
+    @typechecked
+    def __call__(self, inputs: Float[Array, "*Lead D"]) -> Float[Array, "*Lead D"]:
         x = self.up_proj(inputs)
         x = self.activation(x)
         out = self.down_proj(x)
@@ -86,7 +89,8 @@ class GLUBlock(nnx.Module):
         self.up_gate = linear(d_model, config.size, kernel_init=kernel_init,)
         self.down_proj = linear(config.size, d_model, kernel_init=nnx.initializers.zeros_init())
 
-    def __call__(self, inputs):
+    @typechecked
+    def __call__(self, inputs: Float[Array, "*Lead D"]) -> Float[Array, "*Lead D"]:
         x = self.up_proj(inputs)
         gate = self.up_gate(inputs)
         x = self.activation(x) * gate

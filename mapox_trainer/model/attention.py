@@ -4,13 +4,16 @@ import jax
 import jax.numpy as jnp
 from flax import nnx
 from jax.typing import DTypeLike
+from jaxtyping import Array, Float, Integer
 
-from mapox_trainer.model import positional_embeddings
 from mapox_trainer.config import AttentionConfig
+from mapox_trainer.model import positional_embeddings
+from mapox_trainer.types import typechecked
+
 
 class KVCache(NamedTuple):
-    key: jax.Array
-    value: jax.Array
+    key: Float[Array, "B Window KVHeads HeadDim"]
+    value: Float[Array, "B Window KVHeads HeadDim"]
 
 
 class AttentionBlock(nnx.Module):
@@ -82,13 +85,20 @@ class AttentionBlock(nnx.Module):
             )
 
 
-    def initialize_carry(self, batch_size: int, rngs: nnx.Rngs) -> KVCache:
+    def initialize_carry(self, batch_size: int, rngs: nnx.Rngs | None) -> KVCache:
         shape = (batch_size, self.max_seq_length, self._config.num_kv_heads, self._config.head_dim)
         key = jnp.zeros(shape, dtype=self.dtype)
         value = jnp.zeros(shape, dtype=self.dtype)
         return KVCache(key, value)
 
-    def update_kv_cache(self, kv_cache: KVCache, seq_pos, key, value) -> KVCache:
+    @typechecked
+    def update_kv_cache(
+        self,
+        kv_cache: KVCache,
+        seq_pos: Integer[Array, "#B T"],
+        key: Float[Array, "B T KVHeads HeadDim"],
+        value: Float[Array, "B T KVHeads HeadDim"],
+    ) -> KVCache:
         pos = seq_pos[0, 0] % self.max_seq_length
 
         key = jax.lax.dynamic_update_slice(kv_cache.key, key, (0, pos, 0, 0))
@@ -96,9 +106,13 @@ class AttentionBlock(nnx.Module):
 
         return KVCache(key, value)
 
+    @typechecked
     def __call__(
-        self, inputs: jax.Array, seq_pos: jax.Array, kv_cache: KVCache | None = None
-    ) -> tuple[jax.Array, KVCache | None]:
+        self,
+        inputs: Float[Array, "B T D"],
+        seq_pos: Integer[Array, "#B T"],
+        kv_cache: KVCache | None = None,
+    ) -> tuple[Float[Array, "B T D"], KVCache | None]:
         batch, seq, _ = inputs.shape
 
         qkv = self.qkv_proj(inputs)
