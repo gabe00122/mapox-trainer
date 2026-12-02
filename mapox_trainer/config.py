@@ -119,6 +119,8 @@ class OptimizerConfig(BaseModel):
     # muon only: learning rate for the parameters it leaves on adamw,
     # defaults to learning_rate
     adam_learning_rate: float | None = None
+    # share of the optimizer steps spent ramping the learning rate up from zero
+    warmup_fraction: float = Field(default=0.0, ge=0.0, lt=1.0)
     weight_decay: float
     eps: float
     beta1: float

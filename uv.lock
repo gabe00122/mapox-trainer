@@ -1224,7 +1224,7 @@ wheels = [
 [[package]]
 name = "mapox"
 version = "1.0.0"
-source = { git = "https://github.com/gabe00122/mapox?rev=770ca5f9d9b54d0fa41520cb10562eeecf534b36#770ca5f9d9b54d0fa41520cb10562eeecf534b36" }
+source = { git = "https://github.com/gabe00122/mapox?rev=3c6d3138f77151ef0c4d32b60fdd18f234bc91d6#3c6d3138f77151ef0c4d32b60fdd18f234bc91d6" }
 dependencies = [
     { name = "einops" },
     { name = "jax" },
@@ -1283,7 +1283,7 @@ requires-dist = [
     { name = "jax", specifier = ">=0.11.1" },
     { name = "jax", extras = ["cuda13"], marker = "extra == 'cuda'" },
     { name = "jax", extras = ["tpu"], marker = "extra == 'tpu'" },
-    { name = "mapox", git = "https://github.com/gabe00122/mapox?rev=770ca5f9d9b54d0fa41520cb10562eeecf534b36" },
+    { name = "mapox", git = "https://github.com/gabe00122/mapox?rev=3c6d3138f77151ef0c4d32b60fdd18f234bc91d6" },
     { name = "matplotlib", specifier = ">=3.10.5" },
     { name = "optax", specifier = ">=0.2.4" },
     { name = "orbax", specifier = ">=0.1.9" },
