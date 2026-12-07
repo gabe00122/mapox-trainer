@@ -135,6 +135,7 @@ Training is configured via JSON files. See `config/` for examples. The key secti
 | `type` | `"adamw"` or `"muon"` |
 | `learning_rate` | Learning rate |
 | `adam_learning_rate` | With `"muon"`, learning rate for the parameters left on AdamW (default: same as `learning_rate`) |
+| `consistent_rms` | With `"muon"`, scales updates by `sqrt(max(fan_in, fan_out)) * consistent_rms` for shape-independent RMS (e.g. `0.2` to match AdamW; default: none, uses width scaling) |
 | `warmup_fraction` | Share of the optimizer steps spent ramping the learning rate up from zero, before the linear decay (default: 0) |
 | `weight_decay` | Decoupled weight decay, applied to the weight matrices only: biases and norm scales are left out |
 | `max_norm` | Gradient clipping max norm |

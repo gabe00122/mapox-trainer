@@ -103,7 +103,7 @@ class MseValueRepresentation:
 
     @typechecked
     def value(self) -> Float[Array, "*Lead"]:
-        return self.values
+        return jnp.astype(self.values, jnp.float32)
 
     @typechecked
     def loss(self, target: Float[Array, "*Lead"]) -> Float[Array, "*Lead"]:

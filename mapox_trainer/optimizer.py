@@ -38,20 +38,15 @@ def create_optimizer(
 
     match optimizer_config.type:
         case "adamw":
-            return optax.chain(
-                optax.clip_by_global_norm(optimizer_config.max_norm),
-                optax.adamw(
-                    learning_rate,
-                    b1=optimizer_config.beta1,
-                    b2=optimizer_config.beta2,
-                    weight_decay=optimizer_config.weight_decay,
-                    eps=optimizer_config.eps,
-                    mask=weight_decay_mask,
-                ),
+            tx = optax.adamw(
+                learning_rate,
+                b1=optimizer_config.beta1,
+                b2=optimizer_config.beta2,
+                weight_decay=optimizer_config.weight_decay,
+                eps=optimizer_config.eps,
+                mask=weight_decay_mask,
             )
         case "muon":
-            # no grad clipping: muon's orthogonalization is invariant to
-            # gradient scale, so max_norm is unused here
             adam_peak = optimizer_config.adam_learning_rate
             if adam_peak is None:
                 adam_peak = optimizer_config.learning_rate
@@ -70,6 +65,7 @@ def create_optimizer(
                 adam_b1=optimizer_config.beta1,
                 adam_b2=optimizer_config.beta2,
                 muon_weight_dimension_numbers=muon_dim_numbers_fn,
+                consistent_rms=optimizer_config.consistent_rms,
             )
             # optax's muon has no decay mask for its adam side, so the
             # parameters that skip weight decay get the same adam without it
@@ -83,13 +79,15 @@ def create_optimizer(
                 nesterov=True,
             )
 
-            return optax.partition(
+            tx = optax.partition(
                 {"decay": muon, "no_decay": undecayed_adam},
                 lambda params: jax.tree.map(
                     lambda decays: "decay" if decays else "no_decay",
                     weight_decay_mask(params),
                 ),
             )
+
+    return optax.chain(optax.clip_by_global_norm(optimizer_config.max_norm), tx)
 
 
 # top-level modules that stay on AdamW: embeddings (the action embedder is
@@ -103,11 +101,14 @@ EXCLUDE_TOP = {
 }
 
 # attention kernels are 3D, so they need explicit axes to be treated as one
-# matrix: qkv_proj is (d_model, heads, head_dim), out is (heads, head_dim, d_model)
+# matrix: q/k/v_proj are (d_model, heads, head_dim), out is (heads, head_dim, d_model)
+_QKV_DIM_NUMBERS = optax.contrib.MuonDimensionNumbers(
+    reduction_axis=0, output_axis=(1, 2)
+)
 ATTENTION_DIM_NUMBERS = {
-    "qkv_proj": optax.contrib.MuonDimensionNumbers(
-        reduction_axis=0, output_axis=(1, 2)
-    ),
+    "q_proj": _QKV_DIM_NUMBERS,
+    "k_proj": _QKV_DIM_NUMBERS,
+    "v_proj": _QKV_DIM_NUMBERS,
     "out": optax.contrib.MuonDimensionNumbers(reduction_axis=(0, 1), output_axis=2),
 }
 

@@ -1,3 +1,4 @@
+import functools
 from typing import Literal, NamedTuple
 
 import jax
@@ -52,14 +53,23 @@ class AttentionBlock(nnx.Module):
                 f"'num_heads' heads ({self._config.num_heads})."
             )
 
-        self.qkv_proj = nnx.LinearGeneral(
+        proj = functools.partial(
+            nnx.LinearGeneral,
             in_features=self.d_model,
-            out_features=(self._config.num_heads + 2 * self._config.num_kv_heads, self._config.head_dim),
             use_bias=False,
             dtype=self.dtype,
             param_dtype=self.param_dtype,
             kernel_init=kernel_init,
             rngs=rngs,
+        )
+        self.q_proj = proj(
+            out_features=(self._config.num_heads, self._config.head_dim)
+        )
+        self.k_proj = proj(
+            out_features=(self._config.num_kv_heads, self._config.head_dim)
+        )
+        self.v_proj = proj(
+            out_features=(self._config.num_kv_heads, self._config.head_dim)
         )
 
         self.out = nnx.LinearGeneral(
@@ -115,11 +125,9 @@ class AttentionBlock(nnx.Module):
     ) -> tuple[Float[Array, "B T D"], KVCache | None]:
         batch, seq, _ = inputs.shape
 
-        qkv = self.qkv_proj(inputs)
-
-        query = qkv[:, :, : self._config.num_heads]
-        key = qkv[:, :, self._config.num_heads : self._config.num_heads + self._config.num_kv_heads]
-        value = qkv[:, :, self._config.num_heads + self._config.num_kv_heads :]
+        query = self.q_proj(inputs)
+        key = self.k_proj(inputs)
+        value = self.v_proj(inputs)
 
         query = positional_embeddings.apply_rope(
             query, seq_pos, self._config.head_dim, self._config.rope_max_wavelength

@@ -119,6 +119,9 @@ class OptimizerConfig(BaseModel):
     # muon only: learning rate for the parameters it leaves on adamw,
     # defaults to learning_rate
     adam_learning_rate: float | None = None
+    # muon only: scale updates by sqrt(max(fan_in, fan_out)) * consistent_rms
+    # instead of width scaling sqrt(max(1, fan_out / fan_in)); 0.2 matches adamw
+    consistent_rms: float | None = Field(default=None, gt=0.0)
     # share of the optimizer steps spent ramping the learning rate up from zero
     warmup_fraction: float = Field(default=0.0, ge=0.0, lt=1.0)
     weight_decay: float
