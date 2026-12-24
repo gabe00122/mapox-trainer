@@ -1,6 +1,7 @@
 from typing import Any, cast
 
 import jax
+import jax.numpy as jnp
 from flax import nnx
 from jaxtyping import Array, UInt16
 from mapox import Environment, TimeStep
@@ -26,12 +27,18 @@ def _act(
 ) -> tuple[UInt16[Array, " B"], Any, jax.Array]:
     model = nnx.merge(model_def, model_params)
 
-    _, policy, agent_state = model(add_seq_dim(timestep), agent_state)
+    seq_timestep = add_seq_dim(timestep)
+    result = model(
+        seq_timestep,
+        inference=True,
+        flow_time=jnp.ones(seq_timestep.time.shape, dtype=jnp.float32),
+        carry=agent_state,
+    )
 
     sample_rng, rng_key = jax.random.split(rng_key)
-    actions = policy.sample(seed=sample_rng).squeeze(axis=-1).astype(index_type)
+    actions = result.policy.sample(seed=sample_rng).squeeze(axis=-1).astype(index_type)
 
-    return actions, agent_state, rng_key
+    return actions, result.carry, rng_key
 
 
 @jax.jit(static_argnums=(0, 2), donate_argnums=(1,))

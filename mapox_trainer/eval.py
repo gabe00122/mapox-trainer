@@ -72,9 +72,14 @@ class PolicyGroup:
         graphdef = nnx.graphdef(self.template)
 
         def _act(state, ts, carry, key):
-            _, policy, carry = nnx.merge(graphdef, state)(ts, carry)
-            action = policy.sample(seed=key).squeeze(axis=-1).astype(index_type)
-            return action, carry
+            result = nnx.merge(graphdef, state)(
+                ts,
+                inference=True,
+                flow_time=jnp.ones(ts.time.shape, dtype=jnp.float32),
+                carry=carry,
+            )
+            action = result.policy.sample(seed=key).squeeze(axis=-1).astype(index_type)
+            return action, result.carry
 
         return jax.vmap(_act)(state, ts, carry, jax.random.split(key, self.count))
 

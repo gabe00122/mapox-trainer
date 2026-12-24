@@ -2,11 +2,11 @@
 
 from typing import Any, cast
 
-from flax import nnx
 import jax
 import jax.numpy as jnp
 import optax
 import pytest
+from flax import nnx
 from pydantic import ValidationError
 
 from mapox_trainer.config import AttentionConfig, OptimizerConfig
@@ -16,6 +16,7 @@ from mapox_trainer.optimizer import (
     learning_rate_schedule,
     muon_dim_numbers_fn,
 )
+from mapox_trainer.types import ModuleContext
 
 
 def make_config(**overrides) -> OptimizerConfig:
@@ -250,14 +251,17 @@ class TestGradientClipping:
 
 
 class TestAttentionMuonDimNumbers:
-    def test_unfused_qkv_and_out_use_muon_and_gate_uses_adam(self):
+    def test_unfused_qkv_and_out_use_muon(self):
         attn = AttentionBlock(
             d_model=32,
-            config=AttentionConfig(
-                num_heads=4, num_kv_heads=2, head_dim=8, gate_dim=8
-            ),
+            config=AttentionConfig(num_heads=4, num_kv_heads=2, head_dim=8),
             max_seq_length=16,
             attention_impl="xla",
+            ctx=ModuleContext(
+                dtype=jnp.float32,
+                param_dtype=jnp.float32,
+                kernel_init=nnx.initializers.normal(),
+            ),
             rngs=nnx.Rngs(default=0),
         )
         params = {
@@ -277,7 +281,6 @@ class TestAttentionMuonDimNumbers:
         assert history["k_proj"]["kernel"] == expected_qkv
         assert history["v_proj"]["kernel"] == expected_qkv
         assert history["out"]["kernel"] == expected_out
-        assert history["gate"]["kernel"] is None
 
     def test_qkv_projections_orthogonalize_independently(self):
         attn = AttentionBlock(
@@ -285,6 +288,11 @@ class TestAttentionMuonDimNumbers:
             config=AttentionConfig(num_heads=4, num_kv_heads=2, head_dim=8),
             max_seq_length=16,
             attention_impl="xla",
+            ctx=ModuleContext(
+                dtype=jnp.float32,
+                param_dtype=jnp.float32,
+                kernel_init=nnx.initializers.normal(),
+            ),
             rngs=nnx.Rngs(default=0),
         )
         params = {

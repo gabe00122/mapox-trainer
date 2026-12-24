@@ -1,3 +1,5 @@
+from typing import NamedTuple
+
 import distrax
 import jax
 from flax import nnx
@@ -11,13 +13,14 @@ from mapox_trainer.config import (
     LayerConfig,
     RnnConfig,
     TransformerActorCriticConfig,
+    ActivationType,
 )
 from mapox_trainer.model.attention import AttentionBlock, KVCache
 from mapox_trainer.model.feed_forward import FFBlock, GLUBlock
 from mapox_trainer.model.observation import create_obs_encoder
 from mapox_trainer.model.rnn import RnnBlock, RnnCarry
 from mapox_trainer.model.value import HlGaussHead, MseHead, ValueRepresentation
-from mapox_trainer.types import typechecked
+from mapox_trainer.types import ModuleContext, typechecked
 
 # what a layer carries from one step of a rollout to the next: the key/value
 # cache of its attention, the hidden state of its rnn or, without a history,
@@ -61,6 +64,13 @@ def get_norm(norm_type: str):
         case _:
             raise ValueError(f"Unknown norm type: {norm_type}")
 
+class ModelReturn(NamedTuple):
+    value: ValueRepresentation
+    policy: distrax.Categorical
+    carry: ModelCarry
+    combined_obs_encoding: jax.Array
+    obs_vec: jax.Array
+
 
 class TransformerBlock(nnx.Module):
     def __init__(
@@ -69,10 +79,8 @@ class TransformerBlock(nnx.Module):
         hidden_features: int,
         normalizer,
         max_seq_length: int,
-        kernel_init: nnx.Initializer,
-        dtype: DTypeLike,
-        param_dtype: DTypeLike,
         *,
+        ctx: ModuleContext,
         rngs: nnx.Rngs,
     ):
         self._config = config
@@ -80,8 +88,8 @@ class TransformerBlock(nnx.Module):
         if config.history is not None:
             self.history_norm = normalizer(
                 num_features=hidden_features,
-                dtype=dtype,
-                param_dtype=param_dtype,
+                dtype=ctx.dtype,
+                param_dtype=ctx.param_dtype,
                 rngs=rngs,
             )
 
@@ -89,8 +97,7 @@ class TransformerBlock(nnx.Module):
                 self.history = RnnBlock(
                     hidden_features,
                     config.history,
-                    dtype=dtype,
-                    param_dtype=param_dtype,
+                    ctx=ctx,
                     rngs=rngs,
                 )
             else:
@@ -98,25 +105,23 @@ class TransformerBlock(nnx.Module):
                     hidden_features,
                     config.history,
                     max_seq_length=max_seq_length,
-                    dtype=dtype,
-                    param_dtype=param_dtype,
-                    kernel_init=kernel_init,
+                    ctx=ctx,
                     rngs=rngs,
                 )
 
         self.ffn_norm = normalizer(
             num_features=hidden_features,
-            dtype=dtype,
-            param_dtype=param_dtype,
+            dtype=ctx.dtype,
+            param_dtype=ctx.param_dtype,
             rngs=rngs,
         )
         ff_block = GLUBlock if config.feed_forward.glu else FFBlock
         self.ffn = ff_block(
             hidden_features,
-            config.feed_forward,
-            kernel_init=kernel_init,
-            dtype=dtype,
-            param_dtype=param_dtype,
+            config.feed_forward.size,
+            hidden_features,
+            config.feed_forward.activation,
+            ctx=ctx,
             rngs=rngs,
         )
 
@@ -131,10 +136,11 @@ class TransformerBlock(nnx.Module):
         x: Float[Array, "B T D"],
         time_steps: Integer[Array, "#B T"],
         carry=None,
+        inference: bool = False,
     ) -> tuple[Float[Array, "B T D"], LayerCarry]:
         if self._config.history is not None:
             history_input = self.history_norm(x)
-            history_output, carry = self.history(history_input, time_steps, carry)
+            history_output, carry = self.history(history_input, time_steps, carry, inference)
             x = x + history_output
 
         feed_forward_input = self.ffn_norm(x)
@@ -150,18 +156,17 @@ class Embedder(nnx.Module):
         vocab_size: int,
         embedding_features: int,
         *,
-        dtype: DTypeLike,
-        param_dtype: DTypeLike,
+        ctx: ModuleContext,
         rngs: nnx.Rngs,
     ):
-        self.dtype = dtype
+        self.dtype = ctx.dtype
         self.embedding_features = embedding_features
-        self.param_dtype = param_dtype
+        self.param_dtype = ctx.param_dtype
 
         key = rngs.param()
         self.embedding_table = nnx.Param(
             jax.random.normal(key, (vocab_size, embedding_features)) * 0.01,
-            dtype=param_dtype,
+            dtype=ctx.param_dtype,
         )
 
     @typechecked
@@ -176,6 +181,29 @@ class Embedder(nnx.Module):
     def decode(self, x: Float[Array, "*Lead D"]) -> Float[Array, "*Lead Vocab"]:
         return jnp.dot(x, self.embedding_table.T)
 
+class ScalarEncoder(nnx.Module):
+    def __init__(
+        self,
+        hidden_dim: int,
+        out_dim: int,
+        *,
+        activation: ActivationType = "relu2",
+        ctx: ModuleContext,
+        rngs: nnx.Rngs,
+    ):
+        self.ff_block = FFBlock(
+            1,
+            hidden_dim,
+            out_dim,
+            activation,
+            ctx=ctx,
+            zero_init_out=False,
+            rngs=rngs,
+        )
+
+    @typechecked
+    def __call__(self, x: Float[Array, "*Lead"]) -> Float[Array, "*Lead O"]:
+        return self.ff_block(jnp.expand_dims(x, axis=-1))
 
 class TransformerActorCritic(nnx.Module):
     def __init__(
@@ -192,24 +220,29 @@ class TransformerActorCritic(nnx.Module):
 
         hidden_features = config.hidden_features
 
-        # Convert string representations to actual objects if needed
-        kernel_init = get_kernel_init(config.kernel_init)
-        dtype = get_dtype(config.dtype)
-        param_dtype = get_dtype(config.param_dtype)
+        ctx = ModuleContext(
+            dtype=get_dtype(config.dtype),
+            param_dtype=get_dtype(config.param_dtype),
+            kernel_init=get_kernel_init(config.kernel_init),
+        )
         norm = get_norm(config.norm)
 
-        self.reward_encoder = nnx.Linear(
-            1, hidden_features, dtype=dtype, param_dtype=param_dtype, rngs=rngs
-        )
+        self.reward_encoder = ScalarEncoder(hidden_features, hidden_features, ctx=ctx, rngs=rngs)
+        self.flow_time_encoder = ScalarEncoder(hidden_features, hidden_features, ctx=ctx, rngs=rngs)
         self.action_embedder = Embedder(
-            action_dim, hidden_features, dtype=dtype, param_dtype=param_dtype, rngs=rngs
+            action_dim, hidden_features, ctx=ctx, rngs=rngs
         )
         self.obs_encoder = create_obs_encoder(
             config=config.obs_encoder,
             obs_spec=obs_spec,
             output_size=hidden_features,
-            dtype=dtype,
-            params_dtype=param_dtype,
+            ctx=ctx,
+            rngs=rngs,
+        )
+        self.obs_norm = norm(
+            num_features=hidden_features,
+            dtype=ctx.dtype,
+            param_dtype=ctx.param_dtype,
             rngs=rngs,
         )
 
@@ -217,8 +250,7 @@ class TransformerActorCritic(nnx.Module):
             Embedder(
                 task_count,
                 hidden_features,
-                dtype=dtype,
-                param_dtype=param_dtype,
+                ctx=ctx,
                 rngs=rngs,
             )
             if task_count > 1 and config.task_embedding
@@ -233,17 +265,15 @@ class TransformerActorCritic(nnx.Module):
                     hidden_features=hidden_features,
                     normalizer=norm,
                     max_seq_length=max_seq_length,
-                    kernel_init=kernel_init,
-                    dtype=dtype,
-                    param_dtype=param_dtype,
+                    ctx=ctx,
                     rngs=rngs,
                 )
             )
         self.layers = nnx.List(layers)
         self.output_norm = norm(
             num_features=hidden_features,
-            dtype=dtype,
-            param_dtype=param_dtype,
+            dtype=ctx.dtype,
+            param_dtype=ctx.param_dtype,
             rngs=rngs,
         )
 
@@ -251,8 +281,8 @@ class TransformerActorCritic(nnx.Module):
             self.value_mlp = nnx.Linear(
                 hidden_features,
                 config.value.hidden_dim,
-                dtype=dtype,
-                param_dtype=param_dtype,
+                dtype=ctx.dtype,
+                param_dtype=ctx.param_dtype,
                 rngs=rngs,
             )
 
@@ -268,19 +298,35 @@ class TransformerActorCritic(nnx.Module):
         else:
             self.value_head = MseHead(value_in_dim, value_config, rngs=rngs)
 
+        self.obs_vec_head = FFBlock(
+            hidden_features,
+            config.layer.feed_forward.size,
+            hidden_features,
+            config.layer.feed_forward.activation,
+            ctx=ctx,
+            zero_init_out=True,
+            rngs=rngs,
+        )
+
     def initialize_carry(self, batch_size: int, rngs) -> ModelCarry:
         return tuple(layer.initialize_carry(batch_size, rngs) for layer in self.layers)
 
     @typechecked
     def __call__(
-        self, ts: TimeStep, carry: ModelCarry | None = None
-    ) -> tuple[ValueRepresentation, distrax.Categorical, ModelCarry | None]:
+        self,
+        ts: TimeStep,
+        inference: bool,
+        flow_time: Float[Array, "B T"],
+        carry: ModelCarry | None = None,
+        combined_obs_embed: Float[Array, "B T D"] | None = None,
+    ) -> ModelReturn:
         time = jnp.asarray(ts.time)
-        obs_embedding = self.obs_encoder(jnp.asarray(ts.obs))
-        reward_embedding = self.reward_encoder(jnp.asarray(ts.reward)[..., None])
-        action_embedding = self.action_embedder.encode(jnp.asarray(ts.last_action))
 
-        x = obs_embedding + reward_embedding + action_embedding
+        if combined_obs_embed is None:
+            combined_obs_embed = self.obs_encoder(jnp.asarray(ts.obs)) + self.reward_encoder(jnp.asarray(ts.reward))
+            combined_obs_embed = self.obs_norm(combined_obs_embed)
+
+        x = combined_obs_embed + self.action_embedder.encode(jnp.asarray(ts.last_action)) + self.flow_time_encoder(jnp.asarray(flow_time))
         if ts.task_ids is not None and self.task_embedder is not None:
             x = x + self.task_embedder.encode(jnp.asarray(ts.task_ids))
 
@@ -288,13 +334,13 @@ class TransformerActorCritic(nnx.Module):
         carry_out = []
 
         for layer, c in zip(self.layers, layer_carry, strict=True):
-            x, c = layer(x, time, c)
+            x, c = layer(x, time, c, inference)
             carry_out.append(c)
 
-        carry = tuple(carry_out) if carry is not None else None
-
+        carry = tuple(carry_out)
         x = self.output_norm(x)
 
+        # action head
         action_logits = self.action_embedder.decode(x)
         if ts.action_mask is not None:
             action_logits = jnp.where(
@@ -307,6 +353,7 @@ class TransformerActorCritic(nnx.Module):
 
         policy = distrax.Categorical(logits=action_logits)
 
+        # value head
         prevalue = x
         if self._config.value.hidden_dim is not None:
             prevalue = self.value_mlp(prevalue)
@@ -314,4 +361,13 @@ class TransformerActorCritic(nnx.Module):
 
         value = self.value_head(prevalue)
 
-        return value, policy, carry
+        # obs prediction head
+        obs_vec = self.obs_vec_head(x)
+
+        return ModelReturn(
+            value=value,
+            policy=policy,
+            carry=carry,
+            combined_obs_encoding=combined_obs_embed,
+            obs_vec=obs_vec,
+        )

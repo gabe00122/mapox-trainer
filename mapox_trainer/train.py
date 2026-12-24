@@ -82,12 +82,17 @@ def evaluate(
         action_key = rngs.action()
         env_key = rngs.env()
 
-        value_rep, policy, carry = model(add_seq_dim(env_timestep), carry)
+        model_result = model(
+            add_seq_dim(env_timestep),
+            True,
+            jnp.ones((rollout.batch_size, 1), dtype=jnp.float32),
+            carry,
+        )
 
-        action = policy.sample(seed=action_key)
-        log_prob = cast(jax.Array, policy.log_prob(action)).squeeze(axis=-1)
+        action = model_result.policy.sample(seed=action_key)
+        log_prob = cast(jax.Array, model_result.policy.log_prob(action)).squeeze(axis=-1)
         action = action.squeeze(axis=-1).astype(index_type)
-        value = value_rep.value().squeeze(axis=-1)
+        value = model_result.value.value().squeeze(axis=-1)
 
         env_state, next_timestep = env.step(env_state, action, env_key)
 
@@ -105,7 +110,7 @@ def evaluate(
             rngs,
             env_state,
             next_timestep,
-            carry,
+            model_result.carry,
         )
 
     rollout_state, rngs, env_state, timestep, carry = nnx.fori_loop(
@@ -122,8 +127,13 @@ def evaluate(
     )
 
     # save the last value
-    value_rep, _, _ = model(add_seq_dim(timestep), carry)
-    value = value_rep.value().squeeze(axis=-1)
+    model_result = model(
+        add_seq_dim(timestep),
+        True,
+        jnp.ones((rollout.batch_size, 1), dtype=jnp.float32),
+        carry
+    )
+    value = model_result.value.value().squeeze(axis=-1)
     rollout_state = rollout_state._replace(
         values=rollout_state.values.at[:, -1].set(value)
     )
@@ -161,7 +171,7 @@ def ppo_loss(
 
     positions = jnp.arange(batch_obs.shape[1], dtype=jnp.int32)[None, :]
 
-    value_rep, policy, _ = model(
+    model_result = model(
         TimeStep(
             obs=batch_obs,
             time=positions,
@@ -171,11 +181,13 @@ def ppo_loss(
             action_mask=batch_action_masks,
             task_ids=batch_task_ids,
         ),
+        inference=False,
+        flow_time=jnp.ones_like(batch_last_rewards),
     )
-    log_probs = policy.log_prob(batch_actions)
+    log_probs = model_result.policy.log_prob(batch_actions)
 
-    value_loss = value_rep.loss(batch_target).mean()
-    value = value_rep.value()
+    value_loss = model_result.value.loss(batch_target).mean()
+    value = model_result.value.value()
 
     log_ratio = log_probs - batch_log_prob
     ratio = jnp.exp(log_ratio)
@@ -187,7 +199,7 @@ def ppo_loss(
 
     actor_loss = -jnp.minimum(pg_loss1, pg_loss2).mean()
 
-    entropy_loss = -policy.entropy().mean()
+    entropy_loss = -model_result.policy.entropy().mean()
 
     total_loss = (
         hypers.vf_coef * value_loss + actor_loss + hypers.entropy_coef * entropy_loss

@@ -36,19 +36,18 @@ class AttentionConfig(BaseModel):
 
     rope_max_wavelength: float = 10_000
 
-    gate_dim: int | None = None
-
 
 class RnnConfig(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
     type: Literal["rnn"] = "rnn"
 
+type ActivationType = Literal["relu", "relu2", "gelu", "silu", "mish"]
 
 class FeedForwardConfig(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
     size: int
     glu: bool = True
-    activation: Literal["relu", "relu2", "gelu", "silu", "mish"]
+    activation: ActivationType
 
 
 class LayerConfig(BaseModel):

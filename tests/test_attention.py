@@ -10,6 +10,7 @@ from flax import nnx
 
 from mapox_trainer.config import AttentionConfig
 from mapox_trainer.model.attention import AttentionBlock
+from mapox_trainer.types import ModuleContext
 
 
 def make_attention(
@@ -31,6 +32,11 @@ def make_attention(
         config,
         max_seq_length=max_seq_length,
         attention_impl="xla",  # Use XLA for testing (no CuDNN required)
+        ctx=ModuleContext(
+            dtype=jnp.float32,
+            param_dtype=jnp.float32,
+            kernel_init=nnx.initializers.normal(),
+        ),
         rngs=nnx.Rngs(default=0),
     )
     # the output projection is zero-initialised, so a fresh block outputs
@@ -140,6 +146,6 @@ class TestKVCache:
 
         # Inference mode (with cache)
         cache = attn.initialize_carry(batch_size=1, rngs=nnx.Rngs(default=0))
-        out_infer, _ = attn(x_full, pos_full, kv_cache=cache)
+        out_infer, _ = attn(x_full, pos_full, kv_cache=cache, inference=True)
 
         assert jnp.allclose(out_train, out_infer, atol=1e-5)

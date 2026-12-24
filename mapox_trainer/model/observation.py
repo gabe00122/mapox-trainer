@@ -14,7 +14,7 @@ from mapox_trainer.config import (
     GridCnnObsEncoderConfig,
     LinearObsEncoderConfig,
 )
-from mapox_trainer.types import typechecked
+from mapox_trainer.types import ModuleContext, typechecked
 from mapox_trainer.util import FixedParam
 
 # table copies the embedding gradient is spread across before they're summed
@@ -72,15 +72,14 @@ class LinearObsEncoder(nnx.Module):
         obs_spec: ObservationSpec,
         output_size: int,
         *,
-        dtype,
-        params_dtype,
+        ctx: ModuleContext,
         rngs: nnx.Rngs,
     ) -> None:
         self.linear = nnx.Linear(
             obs_spec.shape[0],
             output_size,
-            dtype=dtype,
-            param_dtype=params_dtype,
+            dtype=ctx.dtype,
+            param_dtype=ctx.param_dtype,
             rngs=rngs,
         )
 
@@ -96,8 +95,7 @@ class GridCnnObsEncoder(nnx.Module):
         obs_spec: ObservationSpec,
         output_size: int,
         *,
-        dtype,
-        params_dtype,
+        ctx: ModuleContext,
         rngs: nnx.Rngs,
     ) -> None:
         assert obs_spec.max_value is not None, (
@@ -105,8 +103,8 @@ class GridCnnObsEncoder(nnx.Module):
         )
 
         self._config = config
-        self.dtype = dtype
-        self.params_dtype = params_dtype
+        self.dtype = ctx.dtype
+        self.params_dtype = ctx.param_dtype
 
         self._one_hot_sizes = obs_spec.max_value
         self.num_classes = (
@@ -116,7 +114,7 @@ class GridCnnObsEncoder(nnx.Module):
         )
 
         embeddings = default_embed_init(
-            rngs.params(), (self.num_classes, config.embedding_dim), params_dtype
+            rngs.params(), (self.num_classes, config.embedding_dim), ctx.param_dtype
         )
         self.embedding = (
             nnx.Param(embeddings)
@@ -137,8 +135,8 @@ class GridCnnObsEncoder(nnx.Module):
                     kernel_size=kernel_size,
                     strides=strides,
                     padding="VALID",
-                    dtype=dtype,
-                    param_dtype=params_dtype,
+                    dtype=ctx.dtype,
+                    param_dtype=ctx.param_dtype,
                     rngs=rngs,
                 )
             )
@@ -169,8 +167,7 @@ class FlattenedObsEncoder(nnx.Module):
         obs_spec: ObservationSpec,
         output_size: int,
         *,
-        dtype,
-        params_dtype,
+        ctx: ModuleContext,
         rngs: nnx.Rngs,
     ) -> None:
         assert obs_spec.max_value is not None, (
@@ -179,7 +176,7 @@ class FlattenedObsEncoder(nnx.Module):
 
         embed_features = 4
 
-        self.params_dtype = params_dtype
+        self.params_dtype = ctx.param_dtype
         self.num_classes = (
             int(obs_spec.max_value)
             if isinstance(obs_spec.max_value, int)
@@ -190,15 +187,15 @@ class FlattenedObsEncoder(nnx.Module):
         self.embedding = nnx.Linear(
             self.num_classes,
             embed_features,
-            dtype=dtype,
-            param_dtype=params_dtype,
+            dtype=ctx.dtype,
+            param_dtype=ctx.param_dtype,
             rngs=rngs,
         )
         self.dense = nnx.Linear(
             in_features,
             output_size,
-            dtype=dtype,
-            param_dtype=params_dtype,
+            dtype=ctx.dtype,
+            param_dtype=ctx.param_dtype,
             rngs=rngs,
         )
 
@@ -219,8 +216,7 @@ def create_obs_encoder(
     obs_spec: ObservationSpec,
     output_size: int,
     *,
-    dtype,
-    params_dtype,
+    ctx: ModuleContext,
     rngs: nnx.Rngs,
 ):
     match config.obs_type:
@@ -229,8 +225,7 @@ def create_obs_encoder(
                 config,
                 obs_spec,
                 output_size,
-                dtype=dtype,
-                params_dtype=params_dtype,
+                ctx=ctx,
                 rngs=rngs,
             )
         case "grid_cnn":
@@ -238,8 +233,7 @@ def create_obs_encoder(
                 config,
                 obs_spec,
                 output_size,
-                dtype=dtype,
-                params_dtype=params_dtype,
+                ctx=ctx,
                 rngs=rngs,
             )
         case "grid_flattened":
@@ -247,7 +241,6 @@ def create_obs_encoder(
                 config,
                 obs_spec,
                 output_size,
-                dtype=dtype,
-                params_dtype=params_dtype,
+                ctx=ctx,
                 rngs=rngs,
             )

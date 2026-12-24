@@ -66,13 +66,19 @@ def main(name: str, base_dir: str = "results", seed: int = 121):
     def step(timestep, kv_cache, env_state, rngs):
         action_key = rngs.action()
         env_key = rngs.env()
-        _, policy, kv_cache = model(add_seq_dim(timestep), kv_cache)
-        actions = policy.sample(seed=action_key)
+        seq_timestep = add_seq_dim(timestep)
+        result = model(
+            seq_timestep,
+            inference=True,
+            flow_time=jnp.ones(seq_timestep.time.shape, dtype=jnp.float32),
+            carry=kv_cache,
+        )
+        actions = result.policy.sample(seed=action_key)
         actions = jnp.squeeze(actions, axis=-1)
 
         env_state, timestep = env.step(env_state, actions, env_key)
 
-        return env_state, timestep, kv_cache, rngs
+        return env_state, timestep, result.carry, rngs
 
     carry = model.initialize_carry(1, rngs)
 
