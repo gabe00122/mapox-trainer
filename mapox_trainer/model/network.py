@@ -239,8 +239,12 @@ class TransformerActorCritic(nnx.Module):
             ctx=ctx,
             rngs=rngs,
         )
-        self.obs_norm = norm(
+        # parameter-free LayerNorm keeps combined_obs_encoding zero-mean,
+        # unit-variance to match the N(0, I) flow-matching prior
+        self.obs_norm = nnx.LayerNorm(
             num_features=hidden_features,
+            use_scale=False,
+            use_bias=False,
             dtype=ctx.dtype,
             param_dtype=ctx.param_dtype,
             rngs=rngs,
@@ -362,7 +366,7 @@ class TransformerActorCritic(nnx.Module):
         value = self.value_head(prevalue)
 
         # obs prediction head
-        obs_vec = self.obs_vec_head(x)
+        obs_vec = self.obs_vec_head(x).astype(jnp.float32)
 
         return ModelReturn(
             value=value,

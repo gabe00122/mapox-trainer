@@ -23,8 +23,15 @@ def learning_rate_schedule(
 
 
 def weight_decay_mask(params):
-    """Weight decay is for the matrices: biases and norm scales are left out."""
-    return jax.tree.map(lambda x: getattr(x, "ndim", 0) >= 2, params)
+    """Weight decay is for the matrices: biases, norm scales, and sinks are left out."""
+
+    def decide(path, x):
+        names = _path_names(path)
+        if any(name in NO_DECAY_LEAVES for name in names):
+            return False
+        return getattr(x, "ndim", 0) >= 2
+
+    return jax.tree.map_with_path(decide, params)
 
 
 def create_optimizer(
@@ -91,14 +98,20 @@ def create_optimizer(
 
 
 # top-level modules that stay on AdamW: embeddings (the action embedder is
-# also the tied policy head), input encoders and the value head
+# also the tied policy head), input encoders, and output heads
 EXCLUDE_TOP = {
     "action_embedder",
     "task_embedder",
     "reward_encoder",
+    "flow_time_encoder",
     "obs_encoder",
     "value_head",
+    "obs_vec_head",
 }
+
+# leaf names that are not linear transformation matrices (even when 2D, such as
+# LinearGeneral QKV biases or per-head attention sinks)
+NO_DECAY_LEAVES = {"bias", "key_sink", "value_sink"}
 
 # attention kernels are 3D, so they need explicit axes to be treated as one
 # matrix: q/k/v_proj are (d_model, heads, head_dim), out is (heads, head_dim, d_model)
@@ -132,7 +145,7 @@ def muon_dim_numbers_fn(params):
             return None
         if not hasattr(x, "ndim"):
             return None
-        if "history" in names and "gate" in names:
+        if any(name in NO_DECAY_LEAVES for name in names):
             return None
         if x.ndim == 3 and "history" in names and "kernel" in names:
             for module, dim_numbers in ATTENTION_DIM_NUMBERS.items():

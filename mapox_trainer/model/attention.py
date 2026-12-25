@@ -75,11 +75,32 @@ class AttentionBlock(nnx.Module):
             rngs=rngs,
         )
 
+        self.key_sink = nnx.Param(ctx.kernel_init(
+            key=rngs(),
+            shape=(self._config.num_kv_heads, self._config.head_dim),
+            dtype=ctx.param_dtype,
+        ))
+        self.value_sink = nnx.Param(ctx.kernel_init(
+            key=rngs(),
+            shape=(self._config.num_kv_heads, self._config.head_dim),
+            dtype=ctx.param_dtype,
+        ))
+
+    def _prepend_sink(self, key: jax.Array, value: jax.Array) -> tuple[jax.Array, jax.Array]:
+        sink_shape = (key.shape[0], 1, *key.shape[2:])
+        key_sink = jnp.broadcast_to(self.key_sink[None, None, ...].astype(self.dtype), sink_shape)
+        value_sink = jnp.broadcast_to(self.value_sink[None, None, ...].astype(self.dtype), sink_shape)
+        return (
+            jnp.concatenate([key_sink, key], axis=1),
+            jnp.concatenate([value_sink, value], axis=1),
+        )
 
     def initialize_carry(self, batch_size: int, rngs: nnx.Rngs | None) -> KVCache:
         shape = (batch_size, self.max_seq_length, self._config.num_kv_heads, self._config.head_dim)
         key = jnp.zeros(shape, dtype=self.dtype)
         value = jnp.zeros(shape, dtype=self.dtype)
+
+        key, value = self._prepend_sink(key, value)
         return KVCache(key, value)
 
     @typechecked
@@ -90,7 +111,7 @@ class AttentionBlock(nnx.Module):
         key: Float[Array, "B T KVHeads HeadDim"],
         value: Float[Array, "B T KVHeads HeadDim"],
     ) -> KVCache:
-        pos = seq_pos[0, 0] % self.max_seq_length
+        pos = (seq_pos[0, 0] % self.max_seq_length) + 1
 
         key = jax.lax.dynamic_update_slice(kv_cache.key, key, (0, pos, 0, 0))
         value = jax.lax.dynamic_update_slice(kv_cache.value, value, (0, pos, 0, 0))
@@ -113,19 +134,16 @@ class AttentionBlock(nnx.Module):
 
         query = rope(self.q_proj(inputs))
 
-        if not inference and kv_cache is not None:
-            # override the kv cache with one passed in
-            key, value = kv_cache
-        else:
+        if kv_cache is None:
             key = rope(self.k_proj(inputs))
             value = self.v_proj(inputs)
-            if kv_cache is not None:
-                key, value = self.update_kv_cache(kv_cache, seq_pos, key, value)
+            key, value = self._prepend_sink(key, value)
+        else:
+            key, value = kv_cache
 
         is_decoding = inference and kv_cache is not None
-
         kv_length = jnp.full(
-            (batch,), jnp.minimum(seq_pos[0, 0] + 1, self.max_seq_length)
+            (batch,), jnp.minimum(seq_pos[0, 0] + 1, self.max_seq_length + 1)
         ) if is_decoding else None
 
         x = jax.nn.dot_product_attention(
@@ -138,5 +156,10 @@ class AttentionBlock(nnx.Module):
         )
 
         out = self.out(x)
+
+        if is_decoding:
+            new_key = rope(self.k_proj(inputs))
+            new_value = self.v_proj(inputs)
+            return out, self.update_kv_cache(kv_cache, seq_pos, new_key, new_value)
 
         return out, KVCache(key, value)

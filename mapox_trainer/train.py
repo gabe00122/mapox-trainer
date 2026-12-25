@@ -60,6 +60,7 @@ def create_training_logs() -> dict[str, Float32[Array, ""]]:
         "value_max": jnp.array(0.0),
         "approx_kl": jnp.array(0.0),
         "explained_variance": jnp.array(0.0),
+        "flow_loss": jnp.array(0.0),
     }
 
 
@@ -155,6 +156,7 @@ def ppo_loss(
     model: TransformerActorCritic,
     rollout: RolloutState,
     hypers: PPOConfig,
+    rng: jax.Array,
     progress: Float[Array, ""],
 ) -> tuple[Float[Array, ""], dict[str, Float[Array, ""]]]:
     batch_obs = rollout.obs
@@ -171,19 +173,16 @@ def ppo_loss(
 
     positions = jnp.arange(batch_obs.shape[1], dtype=jnp.int32)[None, :]
 
-    model_result = model(
-        TimeStep(
-            obs=batch_obs,
-            time=positions,
-            terminated=batch_terminated,
-            last_action=batch_last_actions,
-            reward=batch_last_rewards,
-            action_mask=batch_action_masks,
-            task_ids=batch_task_ids,
-        ),
-        inference=False,
-        flow_time=jnp.ones_like(batch_last_rewards),
+    timestep = TimeStep(
+        obs=batch_obs,
+        time=positions,
+        terminated=batch_terminated,
+        last_action=batch_last_actions,
+        reward=batch_last_rewards,
+        action_mask=batch_action_masks,
+        task_ids=batch_task_ids,
     )
+    model_result = model(timestep, inference=False, flow_time=jnp.ones_like(batch_last_rewards))
     log_probs = model_result.policy.log_prob(batch_actions)
 
     value_loss = model_result.value.loss(batch_target).mean()
@@ -205,6 +204,30 @@ def ppo_loss(
         hypers.vf_coef * value_loss + actor_loss + hypers.entropy_coef * entropy_loss
     )
 
+    # flow loss
+    flow_loss = jnp.array(0.0)
+    if hypers.flow_coef > 0.0:
+        flow_key, x0_key = jax.random.split(rng)
+        flow_time = jax.random.uniform(
+            flow_key,
+            batch_last_rewards.shape,
+            dtype=jnp.float32
+        )
+        x1 = jax.lax.stop_gradient(model_result.combined_obs_encoding).astype(jnp.float32)
+        x0 = jax.random.normal(x0_key, x1.shape, dtype=jnp.float32)
+        t = flow_time[..., None]
+        xt = (1.0 - t) * x0 + t * x1
+        v_target = x1 - x0
+        obs_pred_model_result = model(
+            timestep,
+            inference=False,
+            flow_time=flow_time,
+            carry=model_result.carry,
+            combined_obs_embed=xt.astype(model_result.combined_obs_encoding.dtype),
+        )
+        flow_loss = jnp.mean(jnp.square(v_target - obs_pred_model_result.obs_vec))
+        total_loss = total_loss + hypers.flow_coef * flow_loss
+
     logs = {
         "rewards": rollout.rewards.sum(axis=1).mean(),
         "discounted_return": discounted_episode_return(
@@ -219,6 +242,7 @@ def ppo_loss(
         "value_max": jnp.max(value),
         "approx_kl": (ratio - 1 - log_ratio).mean(),
         "explained_variance": explained_variance(value, batch_target),
+        "flow_loss": flow_loss,
     }
 
     return total_loss, logs
@@ -237,12 +261,12 @@ def train(
     hypers = config.learner.trainer
 
     @partial(nnx.grad, has_aux=True)
-    def _vec_grad(model, rollout_state, progress):
-        return ppo_loss(model, rollout_state, hypers, progress)
+    def _vec_grad(model, rollout_state, rng, progress):
+        return ppo_loss(model, rollout_state, hypers, rng, progress)
 
-    def _minibatch_step(carry, rollout_state):
+    def _minibatch_step(carry, rollout_state, rng):
         model, optimizer, logs, progress = carry
-        grad, step_logs = _vec_grad(model, rollout_state, progress)
+        grad, step_logs = _vec_grad(model, rollout_state, rng, progress)
 
         optimizer.update(model, grad)
         logs = jax.tree.map(lambda x, y: x + y, logs, step_logs)
@@ -253,12 +277,18 @@ def train(
         model, optimizer, rollout_state, logs, rngs, progress = x
 
         minibatch_rng = rngs.shuffle()
+        ppo_rng = rngs.ppo()
         minibatch_rollout_state = rollout.create_minibatches(
             rollout_state, hypers.minibatch_count, minibatch_rng
         )
+        ppo_rngs = jax.random.split(ppo_rng, hypers.minibatch_count)
         model, optimizer, logs, progress = nnx.scan(
-            _minibatch_step, in_axes=(nnx.Carry, 0), out_axes=nnx.Carry
-        )((model, optimizer, logs, progress), minibatch_rollout_state)
+            _minibatch_step, in_axes=(nnx.Carry, 0, 0), out_axes=nnx.Carry
+        )(
+            (model, optimizer, logs, progress),
+            minibatch_rollout_state,
+            ppo_rngs,
+        )
 
         return model, optimizer, rollout_state, logs, rngs, progress
 
@@ -410,8 +440,6 @@ def train_run(experiment: Experiment):
         ),
         wrt=nnx.Param,
     )
-
-    rngs = nnx.Rngs(default=jax.random.PRNGKey(experiment.default_seed))
 
     jitted_train = nnx.jit(train, static_argnums=(4, 5, 6))
 

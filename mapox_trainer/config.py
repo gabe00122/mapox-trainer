@@ -144,6 +144,8 @@ class PPOConfig(BaseModel):
     gae_lambda: float = 0.95
     normalize_advantage: bool = False
 
+    flow_coef: float = 0.0
+
 
 class LearnerConfig(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)

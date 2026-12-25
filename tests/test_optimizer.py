@@ -15,6 +15,7 @@ from mapox_trainer.optimizer import (
     create_optimizer,
     learning_rate_schedule,
     muon_dim_numbers_fn,
+    weight_decay_mask,
 )
 from mapox_trainer.types import ModuleContext
 
@@ -281,6 +282,51 @@ class TestAttentionMuonDimNumbers:
         assert history["k_proj"]["kernel"] == expected_qkv
         assert history["v_proj"]["kernel"] == expected_qkv
         assert history["out"]["kernel"] == expected_out
+
+        # 2D QKV biases and per-head attention sinks stay on AdamW without weight decay
+        assert history["q_proj"]["bias"] is None
+        assert history["k_proj"]["bias"] is None
+        assert history["v_proj"]["bias"] is None
+        assert history["out"]["bias"] is None
+        assert history["key_sink"] is None
+        assert history["value_sink"] is None
+
+        decay = cast(dict[str, Any], weight_decay_mask(params))["layers"]["history"]
+        assert decay["q_proj"]["kernel"] is True
+        assert decay["q_proj"]["bias"] is False
+        assert decay["k_proj"]["bias"] is False
+        assert decay["v_proj"]["bias"] is False
+        assert decay["key_sink"] is False
+        assert decay["value_sink"] is False
+
+        # verify the same exclusions hold on real nnx.State paths (which end in `.value`)
+        state_params = {"layers": {"history": nnx.state(attn, nnx.Param)}}
+        state_dims = cast(Any, muon_dim_numbers_fn(state_params))["layers"]["history"]
+        state_decay = cast(Any, weight_decay_mask(state_params))["layers"]["history"]
+        assert state_dims["q_proj"]["kernel"].get_value() == expected_qkv
+        assert state_dims["q_proj"]["bias"].get_value() is None
+        assert state_dims["key_sink"].get_value() is None
+        assert state_dims["value_sink"].get_value() is None
+        assert state_decay["q_proj"]["kernel"].get_value() is True
+        assert state_decay["q_proj"]["bias"].get_value() is False
+        assert state_decay["key_sink"].get_value() is False
+        assert state_decay["value_sink"].get_value() is False
+
+    def test_flow_modules_use_adamw(self):
+        params = {
+            "flow_time_encoder": {
+                "ff_block": {
+                    "up_proj": {"kernel": jnp.ones((1, 32)), "bias": jnp.zeros(32)},
+                    "down_proj": {"kernel": jnp.ones((32, 32)), "bias": jnp.zeros(32)},
+                }
+            },
+            "obs_vec_head": {
+                "up_proj": {"kernel": jnp.ones((32, 64)), "bias": jnp.zeros(64)},
+                "down_proj": {"kernel": jnp.ones((64, 32)), "bias": jnp.zeros(32)},
+            },
+        }
+        dim_nums = cast(dict[str, Any], muon_dim_numbers_fn(params))
+        assert all(leaf is None for leaf in jax.tree.leaves(dim_nums, is_leaf=lambda x: x is None))
 
     def test_qkv_projections_orthogonalize_independently(self):
         attn = AttentionBlock(
