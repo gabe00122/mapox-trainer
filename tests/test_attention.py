@@ -100,25 +100,27 @@ class TestKVCache:
         attn = make_attention(max_seq_length=16, num_kv_heads=2, head_dim=8)
         cache = attn.initialize_carry(batch_size=3, rngs=nnx.Rngs(default=0))
 
-        assert cache.key.shape == (3, 16, 2, 8)
-        assert cache.value.shape == (3, 16, 2, 8)
+        # +1 for the prepended attention sink at index 0
+        assert cache.key.shape == (3, 17, 2, 8)
+        assert cache.value.shape == (3, 17, 2, 8)
 
     def test_kv_cache_stores_at_correct_position(self):
         attn = make_attention(max_seq_length=8)
         cache = attn.initialize_carry(batch_size=1, rngs=nnx.Rngs(default=0))
 
-        # Simulate writing at position 3
+        # Simulate writing at position 3 (stored at index 3 + 1 = 4 after sink)
         new_k = jnp.ones((1, 1, 4, 8))  # batch=1, seq=1, heads=4, dim=8
         new_v = jnp.ones((1, 1, 4, 8)) * 2.0
 
         seq_pos = jnp.array([[3]])
         updated = attn.update_kv_cache(cache, seq_pos, new_k, new_v)
 
-        # Position 3 should have the new values
-        assert jnp.allclose(updated.key[0, 3], 1.0)
-        assert jnp.allclose(updated.value[0, 3], 2.0)
-        # Position 0 should still be zeros
-        assert jnp.allclose(updated.key[0, 0], 0.0)
+        # Position 3 should have the new values at index 4
+        assert jnp.allclose(updated.key[0, 4], 1.0)
+        assert jnp.allclose(updated.value[0, 4], 2.0)
+        # Slot 1 (seq pos 0) should still be zeros; slot 0 is the sink
+        assert jnp.allclose(updated.key[0, 1], 0.0)
+        assert jnp.allclose(updated.key[0, 0], attn.key_sink[...])
 
     def test_kv_cache_wraps_around(self):
         """Positions beyond max_seq_length should wrap (modulo)."""
@@ -128,12 +130,12 @@ class TestKVCache:
         new_k = jnp.ones((1, 1, 4, 8)) * 5.0
         new_v = jnp.ones((1, 1, 4, 8)) * 5.0
 
-        # Position 6 should wrap to position 6 % 4 = 2
+        # Position 6 should wrap to slot (6 % 4) + 1 = 3
         seq_pos = jnp.array([[6]])
         updated = attn.update_kv_cache(cache, seq_pos, new_k, new_v)
 
-        assert jnp.allclose(updated.key[0, 2], 5.0)
-        assert jnp.allclose(updated.key[0, 0], 0.0)  # Other positions untouched
+        assert jnp.allclose(updated.key[0, 3], 5.0)
+        assert jnp.allclose(updated.key[0, 1], 0.0)  # Other positions untouched
 
     def test_inference_matches_training_first_step(self):
         """First inference step should match the first position of a full forward pass."""
@@ -147,5 +149,27 @@ class TestKVCache:
         # Inference mode (with cache)
         cache = attn.initialize_carry(batch_size=1, rngs=nnx.Rngs(default=0))
         out_infer, _ = attn(x_full, pos_full, kv_cache=cache, inference=True)
+
+        assert jnp.allclose(out_train, out_infer, atol=1e-5)
+
+    def test_inference_matches_training_multi_step(self):
+        """Step-by-step decoding should match full-sequence training at every step."""
+        attn = make_attention(d_model=32, max_seq_length=8)
+        x_full = jax.random.normal(jax.random.PRNGKey(2), (2, 8, 32))
+        pos_full = jnp.arange(8)[None, :].repeat(2, axis=0)
+
+        out_train, _ = attn(x_full, pos_full, kv_cache=None)
+
+        cache = attn.initialize_carry(batch_size=2, rngs=nnx.Rngs(default=0))
+        outs = []
+        for t in range(8):
+            out_t, cache = attn(
+                x_full[:, t : t + 1, :],
+                jnp.full((2, 1), t, dtype=jnp.int32),
+                kv_cache=cache,
+                inference=True,
+            )
+            outs.append(out_t)
+        out_infer = jnp.concatenate(outs, axis=1)
 
         assert jnp.allclose(out_train, out_infer, atol=1e-5)

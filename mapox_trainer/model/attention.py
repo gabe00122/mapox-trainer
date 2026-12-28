@@ -128,15 +128,16 @@ class AttentionBlock(nnx.Module):
     ) -> tuple[Float[Array, "B T D"], KVCache | None]:
         batch = inputs.shape[0]
 
-        rope = lambda x: positional_embeddings.apply_rope(
-            x, seq_pos, self._config.head_dim, self._config.rope_max_wavelength
+        rope = lambda x, pos: positional_embeddings.apply_rope(
+            x, pos, self._config.head_dim, self._config.rope_max_wavelength
         )
 
-        query = rope(self.q_proj(inputs))
+        query = rope(self.q_proj(inputs), seq_pos)
 
         if kv_cache is None:
-            key = rope(self.k_proj(inputs))
-            value = self.v_proj(inputs)
+            inputs_tail = inputs[:, :-1]
+            key = rope(self.k_proj(inputs_tail), seq_pos[:, :-1])
+            value = self.v_proj(inputs_tail)
             key, value = self._prepend_sink(key, value)
         else:
             key, value = kv_cache
@@ -158,7 +159,7 @@ class AttentionBlock(nnx.Module):
         out = self.out(x)
 
         if is_decoding:
-            new_key = rope(self.k_proj(inputs))
+            new_key = rope(self.k_proj(inputs), seq_pos)
             new_value = self.v_proj(inputs)
             return out, self.update_kv_cache(kv_cache, seq_pos, new_key, new_value)
 

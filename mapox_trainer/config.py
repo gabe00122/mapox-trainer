@@ -2,7 +2,7 @@ import random
 from typing import Literal
 
 from mapox import EnvironmentConfig
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
 class GridCnnObsEncoderConfig(BaseModel):
@@ -13,6 +13,27 @@ class GridCnnObsEncoderConfig(BaseModel):
     channels: tuple[int, ...]
     embedding_dim: int = 16
     learned_embeddings: bool = False
+
+
+class GridResnetObsEncoderConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    obs_type: Literal["grid_resnet"] = "grid_resnet"
+    channels: tuple[int, ...] = (32, 64, 64)
+    blocks_per_stage: tuple[int, ...] = (1, 2, 2)
+    embedding_dim: int = 32
+    learned_embeddings: bool = True
+    pos_embedding: bool = True
+    remat: bool = True
+
+    @model_validator(mode="after")
+    def _validate_stages(self) -> "GridResnetObsEncoderConfig":
+        if len(self.channels) == 0:
+            raise ValueError("channels must be non-empty")
+        if len(self.channels) != len(self.blocks_per_stage):
+            raise ValueError("channels and blocks_per_stage must have the same length")
+        if any(b < 1 for b in self.blocks_per_stage):
+            raise ValueError("blocks_per_stage entries must be >= 1")
+        return self
 
 
 class FlattenedObsEncoderConfig(BaseModel):
@@ -82,7 +103,10 @@ class TransformerActorCriticConfig(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     obs_encoder: (
-        LinearObsEncoderConfig | GridCnnObsEncoderConfig | FlattenedObsEncoderConfig
+        LinearObsEncoderConfig
+        | GridCnnObsEncoderConfig
+        | GridResnetObsEncoderConfig
+        | FlattenedObsEncoderConfig
     ) = Field(discriminator="obs_type")
     hidden_features: int
 

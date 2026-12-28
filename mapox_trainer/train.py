@@ -208,16 +208,15 @@ def ppo_loss(
     flow_loss = jnp.array(0.0)
     if hypers.flow_coef > 0.0:
         flow_key, x0_key = jax.random.split(rng)
-        flow_time = jax.random.uniform(
-            flow_key,
-            batch_last_rewards.shape,
-            dtype=jnp.float32
+        flow_time = jax.nn.sigmoid(
+            jax.random.normal(flow_key, batch_last_rewards.shape, dtype=jnp.float32)
+            * 0.8
+            - 0.8
         )
         x1 = jax.lax.stop_gradient(model_result.combined_obs_encoding).astype(jnp.float32)
         x0 = jax.random.normal(x0_key, x1.shape, dtype=jnp.float32)
         t = flow_time[..., None]
         xt = (1.0 - t) * x0 + t * x1
-        v_target = x1 - x0
         obs_pred_model_result = model(
             timestep,
             inference=False,
@@ -225,7 +224,8 @@ def ppo_loss(
             carry=model_result.carry,
             combined_obs_embed=xt.astype(model_result.combined_obs_encoding.dtype),
         )
-        flow_loss = jnp.mean(jnp.square(v_target - obs_pred_model_result.obs_vec))
+        denom = jnp.maximum(1.0 - t, 0.05)
+        flow_loss = jnp.mean(jnp.square((x1 - obs_pred_model_result.obs_vec) / denom))
         total_loss = total_loss + hypers.flow_coef * flow_loss
 
     logs = {
@@ -292,6 +292,31 @@ def train(
 
         return model, optimizer, rollout_state, logs, rngs, progress
 
+    def _update_obs_norm(model: TransformerActorCritic, rollout_state: RolloutState) -> None:
+        # scan over minibatch chunks to compute exact rollout moments without
+        # allocating the full (B, T) CNN activation tensor at once
+        mb_count = hypers.minibatch_count
+        obs_chunks = rollout_state.obs.reshape(mb_count, -1, *rollout_state.obs.shape[1:])
+        rew_chunks = rollout_state.last_rewards.reshape(
+            mb_count, -1, *rollout_state.last_rewards.shape[1:]
+        )
+
+        def _chunk_moments(carry, chunk):
+            sum_m, sum_m2 = carry
+            obs_c, rew_c = chunk
+            raw = model.encode_obs_raw(obs_c, rew_c).astype(jnp.float32)
+            return (
+                sum_m + jnp.mean(raw, axis=(0, 1)),
+                sum_m2 + jnp.mean(jnp.square(raw), axis=(0, 1)),
+            ), None
+
+        d = model.obs_norm.mean[...].shape[0]
+        init = (jnp.zeros((d,), dtype=jnp.float32), jnp.zeros((d,), dtype=jnp.float32))
+        (sum_m, sum_m2), _ = jax.lax.scan(_chunk_moments, init, (obs_chunks, rew_chunks))
+        batch_mean = sum_m / mb_count
+        batch_var = jnp.maximum(sum_m2 / mb_count - jnp.square(batch_mean), 0.0)
+        model.obs_norm.update_from_moments(batch_mean, batch_var)
+
     def _global_step(i, x):
         model, optimizer, logs, env_logs, rngs, step_value = x
         progress = step_value / config.update_steps
@@ -316,6 +341,7 @@ def train(
                 progress,
             ),
         )
+        _update_obs_norm(model, rollout_state)
 
         env_logs = jax.tree.map(lambda x, y: x + y, env_logs, env_log_update)
 

@@ -30,7 +30,7 @@ class Checkpointer:
         self.mngr = ocp.CheckpointManager(
             directory, item_names=("default", "optimizer")
         )
-        self._filter = (nnx.Param, FixedParam)
+        self._filter = (nnx.Param, FixedParam, nnx.BatchStat)
 
     def save(self, model: object, optimizer: nnx.Optimizer, global_step: int):
         self.mngr.save(

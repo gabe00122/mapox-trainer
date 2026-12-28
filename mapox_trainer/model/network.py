@@ -181,6 +181,56 @@ class Embedder(nnx.Module):
     def decode(self, x: Float[Array, "*Lead D"]) -> Float[Array, "*Lead Vocab"]:
         return jnp.dot(x, self.embedding_table.T)
 
+class RunningNorm(nnx.Module):
+    """Per-feature running EMA standardization to zero-mean, unit-variance.
+
+    Applies frozen running statistics during forward passes (so rollout and PPO
+    update log-probs match identically) and updates stats via `update_stats`
+    outside gradient computation.
+    """
+
+    def __init__(
+        self,
+        num_features: int,
+        *,
+        decay: float = 0.8,
+        eps: float = 1e-5,
+        dtype: DTypeLike = jnp.float32,
+    ):
+        self.decay = decay
+        self.eps = eps
+        self.dtype = dtype
+        self.mean = nnx.BatchStat(jnp.zeros((num_features,), dtype=jnp.float32))
+        self.var = nnx.BatchStat(jnp.ones((num_features,), dtype=jnp.float32))
+        self.initialized = nnx.BatchStat(jnp.array(False))
+
+    @typechecked
+    def __call__(self, x: Float[Array, "*Lead D"]) -> Float[Array, "*Lead D"]:
+        mean = jax.lax.stop_gradient(self.mean[...])
+        var = jax.lax.stop_gradient(self.var[...])
+        normed = (x.astype(jnp.float32) - mean) / jnp.sqrt(var + self.eps)
+        normed = jnp.clip(normed, -5.0, 5.0)
+        return normed.astype(self.dtype)
+
+    def update_from_moments(
+        self, batch_mean: Float[Array, "D"], batch_var: Float[Array, "D"]
+    ) -> None:
+        batch_mean = jax.lax.stop_gradient(batch_mean).astype(jnp.float32)
+        batch_var = jnp.maximum(jax.lax.stop_gradient(batch_var).astype(jnp.float32), 0.0)
+        initialized = self.initialized[...]
+        self.mean[...] = jnp.where(
+            initialized,
+            self.decay * self.mean[...] + (1.0 - self.decay) * batch_mean,
+            batch_mean,
+        )
+        self.var[...] = jnp.where(
+            initialized,
+            self.decay * self.var[...] + (1.0 - self.decay) * batch_var,
+            batch_var,
+        )
+        self.initialized[...] = jnp.array(True)
+
+
 class ScalarEncoder(nnx.Module):
     def __init__(
         self,
@@ -239,15 +289,12 @@ class TransformerActorCritic(nnx.Module):
             ctx=ctx,
             rngs=rngs,
         )
-        # parameter-free LayerNorm keeps combined_obs_encoding zero-mean,
-        # unit-variance to match the N(0, I) flow-matching prior
-        self.obs_norm = nnx.LayerNorm(
+        # running EMA standardization keeps combined_obs_encoding zero-mean,
+        # unit-variance per channel across observations to match the N(0, I)
+        # flow-matching prior without constant-mean collapse
+        self.obs_norm = RunningNorm(
             num_features=hidden_features,
-            use_scale=False,
-            use_bias=False,
             dtype=ctx.dtype,
-            param_dtype=ctx.param_dtype,
-            rngs=rngs,
         )
 
         self.task_embedder = (
@@ -315,6 +362,9 @@ class TransformerActorCritic(nnx.Module):
     def initialize_carry(self, batch_size: int, rngs) -> ModelCarry:
         return tuple(layer.initialize_carry(batch_size, rngs) for layer in self.layers)
 
+    def encode_obs_raw(self, obs: jax.Array, reward: jax.Array) -> jax.Array:
+        return self.obs_encoder(jnp.asarray(obs)) + self.reward_encoder(jnp.asarray(reward))
+
     @typechecked
     def __call__(
         self,
@@ -327,7 +377,7 @@ class TransformerActorCritic(nnx.Module):
         time = jnp.asarray(ts.time)
 
         if combined_obs_embed is None:
-            combined_obs_embed = self.obs_encoder(jnp.asarray(ts.obs)) + self.reward_encoder(jnp.asarray(ts.reward))
+            combined_obs_embed = self.encode_obs_raw(ts.obs, ts.reward)
             combined_obs_embed = self.obs_norm(combined_obs_embed)
 
         x = combined_obs_embed + self.action_embedder.encode(jnp.asarray(ts.last_action)) + self.flow_time_encoder(jnp.asarray(flow_time))
