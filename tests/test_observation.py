@@ -95,3 +95,48 @@ def test_grid_resnet_config_validation():
         GridResnetObsEncoderConfig(channels=(), blocks_per_stage=())
     with pytest.raises(ValidationError):
         GridResnetObsEncoderConfig(channels=(32,), blocks_per_stage=(0,))
+
+
+def test_ema_target_encoder_updates_and_no_aliasing():
+    from mapox_trainer.config import (
+        AttentionConfig,
+        FeedForwardConfig,
+        LayerConfig,
+        MseCriticConfig,
+        TransformerActorCriticConfig,
+    )
+    from mapox_trainer.model.network import TransformerActorCritic
+    from mapox_trainer.train import EmaTargetEncoder
+
+    obs_spec = ObservationSpec(dtype=jnp.uint16, shape=(15, 17, 1), max_value=(52,))
+    mcfg = TransformerActorCriticConfig(
+        obs_encoder=GridResnetObsEncoderConfig(
+            channels=(8, 16), blocks_per_stage=(1, 1), embedding_dim=8, remat=True
+        ),
+        hidden_features=32,
+        layer=LayerConfig(
+            feed_forward=FeedForwardConfig(size=64, glu=False, activation="relu2"),
+            history=AttentionConfig(num_heads=2, num_kv_heads=1, head_dim=16),
+        ),
+        num_layers=1,
+        value=MseCriticConfig(),
+        task_embedding=False,
+        norm="rms_norm",
+    )
+    model = TransformerActorCritic(mcfg, obs_spec, 4, max_seq_length=8, task_count=1, rngs=nnx.Rngs(0))
+    ema = EmaTargetEncoder(model)
+
+    orig_stem = model.obs_encoder.stem.kernel[...].copy()
+    # Mutate online weights and confirm no aliasing with EMA
+    model.obs_encoder.stem.kernel[...] = orig_stem + 1.0
+    assert jnp.allclose(ema.obs_encoder.stem.kernel[...], orig_stem)
+
+    # One EMA step with decay=0.9 should move 10% toward online
+    @nnx.jit
+    def step_ema(m, e):
+        e.update_weights(m, 0.9)
+        return e
+
+    ema = step_ema(model, ema)
+    assert jnp.allclose(ema.obs_encoder.stem.kernel[...], orig_stem + 0.1, atol=1e-6)
+

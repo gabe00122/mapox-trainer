@@ -169,6 +169,7 @@ class PPOConfig(BaseModel):
     normalize_advantage: bool = False
 
     flow_coef: float = 0.0
+    flow_ema_decay: float = Field(default=0.0, ge=0.0, lt=1.0)
 
 
 class LearnerConfig(BaseModel):

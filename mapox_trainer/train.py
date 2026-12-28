@@ -151,6 +151,33 @@ def evaluate(
     return rollout_state, env_logs, rngs
 
 
+class EmaTargetEncoder(nnx.Module):
+    """EMA copy of the observation/reward encoder + RunningNorm for flow targets."""
+
+    def __init__(self, model: TransformerActorCritic):
+        self.obs_encoder = nnx.clone(model.obs_encoder)
+        self.reward_encoder = nnx.clone(model.reward_encoder)
+        self.obs_norm = nnx.clone(model.obs_norm)
+
+    def encode_obs_raw(self, obs: jax.Array, reward: jax.Array) -> jax.Array:
+        return self.obs_encoder(jnp.asarray(obs)) + self.reward_encoder(
+            jnp.asarray(reward)
+        )
+
+    def __call__(self, obs: jax.Array, reward: jax.Array) -> jax.Array:
+        return self.obs_norm(self.encode_obs_raw(obs, reward))
+
+    def update_weights(self, model: TransformerActorCritic, decay: float) -> None:
+        ema_params = nnx.state((self.obs_encoder, self.reward_encoder), nnx.Param)
+        online_params = nnx.state((model.obs_encoder, model.reward_encoder), nnx.Param)
+        updated = jax.tree.map(
+            lambda e, o: decay * e + (1.0 - decay) * jax.lax.stop_gradient(o),
+            ema_params,
+            online_params,
+        )
+        nnx.update((self.obs_encoder, self.reward_encoder), updated)
+
+
 @typechecked
 def ppo_loss(
     model: TransformerActorCritic,
@@ -158,6 +185,7 @@ def ppo_loss(
     hypers: PPOConfig,
     rng: jax.Array,
     progress: Float[Array, ""],
+    ema_encoder: EmaTargetEncoder | None = None,
 ) -> tuple[Float[Array, ""], dict[str, Float[Array, ""]]]:
     batch_obs = rollout.obs
     batch_target = rollout.targets
@@ -213,7 +241,14 @@ def ppo_loss(
             * 0.8
             - 0.8
         )
-        x1 = jax.lax.stop_gradient(model_result.combined_obs_encoding).astype(jnp.float32)
+        if hypers.flow_ema_decay > 0.0 and ema_encoder is not None:
+            x1 = jax.lax.stop_gradient(
+                ema_encoder(batch_obs, batch_last_rewards)
+            ).astype(jnp.float32)
+        else:
+            x1 = jax.lax.stop_gradient(model_result.combined_obs_encoding).astype(
+                jnp.float32
+            )
         x0 = jax.random.normal(x0_key, x1.shape, dtype=jnp.float32)
         t = flow_time[..., None]
         xt = (1.0 - t) * x0 + t * x1
@@ -251,6 +286,7 @@ def ppo_loss(
 @typechecked
 def train(
     model: TransformerActorCritic,
+    ema_encoder: EmaTargetEncoder | None,
     optimizer: nnx.Optimizer,
     rngs: nnx.Rngs,
     step: Integer[Array, ""],
@@ -261,20 +297,24 @@ def train(
     hypers = config.learner.trainer
 
     @partial(nnx.grad, has_aux=True)
-    def _vec_grad(model, rollout_state, rng, progress):
-        return ppo_loss(model, rollout_state, hypers, rng, progress)
+    def _vec_grad(model, ema_encoder, rollout_state, rng, progress):
+        return ppo_loss(
+            model, rollout_state, hypers, rng, progress, ema_encoder=ema_encoder
+        )
 
     def _minibatch_step(carry, rollout_state, rng):
-        model, optimizer, logs, progress = carry
-        grad, step_logs = _vec_grad(model, rollout_state, rng, progress)
+        model, ema_encoder, optimizer, logs, progress = carry
+        grad, step_logs = _vec_grad(model, ema_encoder, rollout_state, rng, progress)
 
         optimizer.update(model, grad)
+        if hypers.flow_ema_decay > 0.0 and ema_encoder is not None:
+            ema_encoder.update_weights(model, hypers.flow_ema_decay)
         logs = jax.tree.map(lambda x, y: x + y, logs, step_logs)
 
-        return (model, optimizer, logs, progress)
+        return (model, ema_encoder, optimizer, logs, progress)
 
     def _epoch_step(i, x):
-        model, optimizer, rollout_state, logs, rngs, progress = x
+        model, ema_encoder, optimizer, rollout_state, logs, rngs, progress = x
 
         minibatch_rng = rngs.shuffle()
         ppo_rng = rngs.ppo()
@@ -282,17 +322,21 @@ def train(
             rollout_state, hypers.minibatch_count, minibatch_rng
         )
         ppo_rngs = jax.random.split(ppo_rng, hypers.minibatch_count)
-        model, optimizer, logs, progress = nnx.scan(
+        model, ema_encoder, optimizer, logs, progress = nnx.scan(
             _minibatch_step, in_axes=(nnx.Carry, 0, 0), out_axes=nnx.Carry
         )(
-            (model, optimizer, logs, progress),
+            (model, ema_encoder, optimizer, logs, progress),
             minibatch_rollout_state,
             ppo_rngs,
         )
 
-        return model, optimizer, rollout_state, logs, rngs, progress
+        return model, ema_encoder, optimizer, rollout_state, logs, rngs, progress
 
-    def _update_obs_norm(model: TransformerActorCritic, rollout_state: RolloutState) -> None:
+    def _update_obs_norm(
+        model: TransformerActorCritic,
+        ema_encoder: EmaTargetEncoder | None,
+        rollout_state: RolloutState,
+    ) -> None:
         # scan over minibatch chunks to compute exact rollout moments without
         # allocating the full (B, T) CNN activation tensor at once
         mb_count = hypers.minibatch_count
@@ -301,24 +345,38 @@ def train(
             mb_count, -1, *rollout_state.last_rewards.shape[1:]
         )
 
+        use_ema = hypers.flow_ema_decay > 0.0 and ema_encoder is not None
+        d = model.obs_norm.mean[...].shape[0]
+
         def _chunk_moments(carry, chunk):
-            sum_m, sum_m2 = carry
+            sum_m, sum_m2, ema_m, ema_m2 = carry
             obs_c, rew_c = chunk
             raw = model.encode_obs_raw(obs_c, rew_c).astype(jnp.float32)
-            return (
-                sum_m + jnp.mean(raw, axis=(0, 1)),
-                sum_m2 + jnp.mean(jnp.square(raw), axis=(0, 1)),
-            ), None
+            sum_m = sum_m + jnp.mean(raw, axis=(0, 1))
+            sum_m2 = sum_m2 + jnp.mean(jnp.square(raw), axis=(0, 1))
+            if use_ema:
+                ema_raw = ema_encoder.encode_obs_raw(obs_c, rew_c).astype(jnp.float32)
+                ema_m = ema_m + jnp.mean(ema_raw, axis=(0, 1))
+                ema_m2 = ema_m2 + jnp.mean(jnp.square(ema_raw), axis=(0, 1))
+            return (sum_m, sum_m2, ema_m, ema_m2), None
 
-        d = model.obs_norm.mean[...].shape[0]
-        init = (jnp.zeros((d,), dtype=jnp.float32), jnp.zeros((d,), dtype=jnp.float32))
-        (sum_m, sum_m2), _ = jax.lax.scan(_chunk_moments, init, (obs_chunks, rew_chunks))
+        zeros = jnp.zeros((d,), dtype=jnp.float32)
+        init = (zeros, zeros, zeros, zeros)
+        (sum_m, sum_m2, ema_m, ema_m2), _ = jax.lax.scan(
+            _chunk_moments, init, (obs_chunks, rew_chunks)
+        )
         batch_mean = sum_m / mb_count
         batch_var = jnp.maximum(sum_m2 / mb_count - jnp.square(batch_mean), 0.0)
         model.obs_norm.update_from_moments(batch_mean, batch_var)
+        if use_ema:
+            ema_batch_mean = ema_m / mb_count
+            ema_batch_var = jnp.maximum(
+                ema_m2 / mb_count - jnp.square(ema_batch_mean), 0.0
+            )
+            ema_encoder.obs_norm.update_from_moments(ema_batch_mean, ema_batch_var)
 
     def _global_step(i, x):
-        model, optimizer, logs, env_logs, rngs, step_value = x
+        model, ema_encoder, optimizer, logs, env_logs, rngs, step_value = x
         progress = step_value / config.update_steps
 
         rollout_state, env_log_update, rngs = evaluate(
@@ -328,12 +386,13 @@ def train(
             env,
             hypers,
         )
-        model, optimizer, rollout_state, logs, rngs, _ = nnx.fori_loop(
+        model, ema_encoder, optimizer, rollout_state, logs, rngs, _ = nnx.fori_loop(
             0,
             hypers.epoch_count,
             _epoch_step,
             init_val=(
                 model,
+                ema_encoder,
                 optimizer,
                 rollout_state,
                 logs,
@@ -341,20 +400,20 @@ def train(
                 progress,
             ),
         )
-        _update_obs_norm(model, rollout_state)
+        _update_obs_norm(model, ema_encoder, rollout_state)
 
         env_logs = jax.tree.map(lambda x, y: x + y, env_logs, env_log_update)
 
-        return model, optimizer, logs, env_logs, rngs, step_value + 1
+        return model, ema_encoder, optimizer, logs, env_logs, rngs, step_value + 1
 
     logs = create_training_logs()
     env_logs = env.create_placeholder_logs()
 
-    model, optimizer, logs, env_logs, rngs, step = nnx.fori_loop(
+    model, ema_encoder, optimizer, logs, env_logs, rngs, step = nnx.fori_loop(
         0,
         config.updates_per_jit,
         _global_step,
-        init_val=(model, optimizer, logs, env_logs, rngs, step),
+        init_val=(model, ema_encoder, optimizer, logs, env_logs, rngs, step),
     )
 
     logs = jax.tree.map(
@@ -365,7 +424,7 @@ def train(
     )
     env_logs = jax.tree.map(lambda x: x / config.updates_per_jit, env_logs)
 
-    return model, optimizer, rngs, step, {"algo": logs, "env": env_logs}
+    return model, ema_encoder, optimizer, rngs, step, {"algo": logs, "env": env_logs}
 
 
 def replicate_model(optimizer, sharding):
@@ -456,6 +515,12 @@ def train_run(experiment: Experiment):
     )
     load_init_weights(model, experiment)
 
+    ema_encoder = (
+        EmaTargetEncoder(model)
+        if experiment.config.learner.trainer.flow_ema_decay > 0.0
+        else None
+    )
+
     optimizer = nnx.Optimizer(
         model,
         tx=create_optimizer(
@@ -467,7 +532,7 @@ def train_run(experiment: Experiment):
         wrt=nnx.Param,
     )
 
-    jitted_train = nnx.jit(train, static_argnums=(4, 5, 6))
+    jitted_train = nnx.jit(train, static_argnums=(5, 6, 7))
 
     env_steps_per_update = (
         batch_size
@@ -495,8 +560,8 @@ def train_run(experiment: Experiment):
     for i in track(range(outer_updates), description="Training", console=console):
         start_time = time.time()
 
-        model, optimizer, rngs, step, logs = jitted_train(
-            model, optimizer, rngs, step, rollout, env, experiment.config
+        model, ema_encoder, optimizer, rngs, step, logs = jitted_train(
+            model, ema_encoder, optimizer, rngs, step, rollout, env, experiment.config
         )
         rust_logs = env.consume_metrics()
         logs["env"] = rust_logs
