@@ -61,7 +61,6 @@
           "num_heads": 8,
           "num_kv_heads": 1,
           "head_dim": 32,
-          "sliding_window": null,
           "rope_max_wavelength": 10000.0
         }
       },

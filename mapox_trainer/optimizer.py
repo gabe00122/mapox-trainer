@@ -24,7 +24,14 @@ def learning_rate_schedule(
 
 def weight_decay_mask(params):
     """Weight decay is for the matrices: biases and norm scales are left out."""
-    return jax.tree.map(lambda x: getattr(x, "ndim", 0) >= 2, params)
+
+    def decide(path, x):
+        names = _path_names(path)
+        if any(name in NO_DECAY_LEAVES for name in names):
+            return False
+        return getattr(x, "ndim", 0) >= 2
+
+    return jax.tree.map_with_path(decide, params)
 
 
 def create_optimizer(
@@ -100,6 +107,10 @@ EXCLUDE_TOP = {
     "value_head",
 }
 
+# leaf names that are not linear transformation matrices (such as
+# LinearGeneral QKV biases)
+NO_DECAY_LEAVES = {"bias"}
+
 # attention kernels are 3D, so they need explicit axes to be treated as one
 # matrix: q/k/v_proj are (d_model, heads, head_dim), out is (heads, head_dim, d_model)
 _QKV_DIM_NUMBERS = optax.contrib.MuonDimensionNumbers(
@@ -132,7 +143,7 @@ def muon_dim_numbers_fn(params):
             return None
         if not hasattr(x, "ndim"):
             return None
-        if "history" in names and "gate" in names:
+        if any(name in NO_DECAY_LEAVES for name in names):
             return None
         if x.ndim == 3 and "history" in names and "kernel" in names:
             for module, dim_numbers in ATTENTION_DIM_NUMBERS.items():

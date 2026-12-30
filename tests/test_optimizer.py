@@ -2,11 +2,11 @@
 
 from typing import Any, cast
 
-from flax import nnx
 import jax
 import jax.numpy as jnp
 import optax
 import pytest
+from flax import nnx
 from pydantic import ValidationError
 
 from mapox_trainer.config import AttentionConfig, OptimizerConfig
@@ -15,7 +15,9 @@ from mapox_trainer.optimizer import (
     create_optimizer,
     learning_rate_schedule,
     muon_dim_numbers_fn,
+    weight_decay_mask,
 )
+from mapox_trainer.types import ModuleContext
 
 
 def make_config(**overrides) -> OptimizerConfig:
@@ -39,9 +41,7 @@ def first_update(config: OptimizerConfig):
         "layers": {"ffn": {"up_proj": {"kernel": jnp.ones((8, 16))}}},
     }
     grads = {
-        "action_embedder": {
-            "embedding_table": jax.random.normal(key_embed, (5, 8))
-        },
+        "action_embedder": {"embedding_table": jax.random.normal(key_embed, (5, 8))},
         "layers": {
             "ffn": {"up_proj": {"kernel": jax.random.normal(key_kernel, (8, 16))}}
         },
@@ -213,9 +213,7 @@ class TestGradientClipping:
             },
         }
         grads_step2 = {
-            "action_embedder": {
-                "embedding_table": jax.random.normal(keys[2], (5, 8))
-            },
+            "action_embedder": {"embedding_table": jax.random.normal(keys[2], (5, 8))},
             "layers": {
                 "ffn": {"up_proj": {"kernel": jax.random.normal(keys[3], (8, 16))}}
             },
@@ -250,19 +248,20 @@ class TestGradientClipping:
 
 
 class TestAttentionMuonDimNumbers:
-    def test_unfused_qkv_and_out_use_muon_and_gate_uses_adam(self):
+    def test_unfused_qkv_and_out_use_muon(self):
         attn = AttentionBlock(
             d_model=32,
-            config=AttentionConfig(
-                num_heads=4, num_kv_heads=2, head_dim=8, gate_dim=8
-            ),
+            config=AttentionConfig(num_heads=4, num_kv_heads=2, head_dim=8),
             max_seq_length=16,
             attention_impl="xla",
+            ctx=ModuleContext(
+                dtype=jnp.float32,
+                param_dtype=jnp.float32,
+                kernel_init=nnx.initializers.normal(),
+            ),
             rngs=nnx.Rngs(default=0),
         )
-        params = {
-            "layers": {"history": nnx.to_pure_dict(nnx.state(attn, nnx.Param))}
-        }
+        params = {"layers": {"history": nnx.to_pure_dict(nnx.state(attn, nnx.Param))}}
         dim_nums = cast(dict[str, Any], muon_dim_numbers_fn(params))
         history = dim_nums["layers"]["history"]
 
@@ -277,7 +276,27 @@ class TestAttentionMuonDimNumbers:
         assert history["k_proj"]["kernel"] == expected_qkv
         assert history["v_proj"]["kernel"] == expected_qkv
         assert history["out"]["kernel"] == expected_out
-        assert history["gate"]["kernel"] is None
+
+        # 2D QKV biases stay on AdamW without weight decay
+        assert history["q_proj"]["bias"] is None
+        assert history["k_proj"]["bias"] is None
+        assert history["v_proj"]["bias"] is None
+        assert history["out"]["bias"] is None
+
+        decay = cast(dict[str, Any], weight_decay_mask(params))["layers"]["history"]
+        assert decay["q_proj"]["kernel"] is True
+        assert decay["q_proj"]["bias"] is False
+        assert decay["k_proj"]["bias"] is False
+        assert decay["v_proj"]["bias"] is False
+
+        # verify the same exclusions hold on real nnx.State paths (which end in `.value`)
+        state_params = {"layers": {"history": nnx.state(attn, nnx.Param)}}
+        state_dims = cast(Any, muon_dim_numbers_fn(state_params))["layers"]["history"]
+        state_decay = cast(Any, weight_decay_mask(state_params))["layers"]["history"]
+        assert state_dims["q_proj"]["kernel"].get_value() == expected_qkv
+        assert state_dims["q_proj"]["bias"].get_value() is None
+        assert state_decay["q_proj"]["kernel"].get_value() is True
+        assert state_decay["q_proj"]["bias"].get_value() is False
 
     def test_qkv_projections_orthogonalize_independently(self):
         attn = AttentionBlock(
@@ -285,11 +304,14 @@ class TestAttentionMuonDimNumbers:
             config=AttentionConfig(num_heads=4, num_kv_heads=2, head_dim=8),
             max_seq_length=16,
             attention_impl="xla",
+            ctx=ModuleContext(
+                dtype=jnp.float32,
+                param_dtype=jnp.float32,
+                kernel_init=nnx.initializers.normal(),
+            ),
             rngs=nnx.Rngs(default=0),
         )
-        params = {
-            "layers": {"history": nnx.to_pure_dict(nnx.state(attn, nnx.Param))}
-        }
+        params = {"layers": {"history": nnx.to_pure_dict(nnx.state(attn, nnx.Param))}}
         leaves, treedef = jax.tree.flatten(params)
         keys = jax.random.split(jax.random.PRNGKey(3), len(leaves))
         grads = jax.tree.unflatten(

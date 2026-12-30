@@ -2,7 +2,7 @@ import random
 from typing import Literal
 
 from mapox import EnvironmentConfig
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
 class GridCnnObsEncoderConfig(BaseModel):
@@ -13,6 +13,30 @@ class GridCnnObsEncoderConfig(BaseModel):
     channels: tuple[int, ...]
     embedding_dim: int = 16
     learned_embeddings: bool = False
+
+
+class GridResnetObsEncoderConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    obs_type: Literal["grid_resnet"] = "grid_resnet"
+    channels: tuple[int, ...] = (32, 64, 64)
+    blocks_per_stage: tuple[int, ...] = (1, 2, 2)
+    embedding_dim: int = 32
+    learned_embeddings: bool = True
+    pos_embedding: bool = True
+
+    @model_validator(mode="after")
+    def _validate_stages(self) -> GridResnetObsEncoderConfig:
+        if len(self.channels) == 0:
+            raise ValueError("channels must be non-empty")
+        if len(self.channels) != len(self.blocks_per_stage):
+            raise ValueError("channels and blocks_per_stage must have the same length")
+        if any(b < 0 for b in self.blocks_per_stage):
+            raise ValueError("blocks_per_stage entries must be >= 0")
+        if sum(self.blocks_per_stage) < 1:
+            raise ValueError("blocks_per_stage must contain at least one block")
+        if any(b < 1 for b in self.blocks_per_stage[1:]):
+            raise ValueError("downsampling stages (index >= 1) must have >= 1 block")
+        return self
 
 
 class FlattenedObsEncoderConfig(BaseModel):
@@ -32,11 +56,8 @@ class AttentionConfig(BaseModel):
     num_heads: int
     num_kv_heads: int
     head_dim: int
-    sliding_window: int | None = None
 
     rope_max_wavelength: float = 10_000
-
-    gate_dim: int | None = None
 
 
 class RnnConfig(BaseModel):
@@ -44,11 +65,14 @@ class RnnConfig(BaseModel):
     type: Literal["rnn"] = "rnn"
 
 
+type ActivationType = Literal["relu", "relu2", "gelu", "silu", "mish"]
+
+
 class FeedForwardConfig(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
     size: int
     glu: bool = True
-    activation: Literal["relu", "relu2", "gelu", "silu", "mish"]
+    activation: ActivationType
 
 
 class LayerConfig(BaseModel):
@@ -83,7 +107,10 @@ class TransformerActorCriticConfig(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     obs_encoder: (
-        LinearObsEncoderConfig | GridCnnObsEncoderConfig | FlattenedObsEncoderConfig
+        LinearObsEncoderConfig
+        | GridCnnObsEncoderConfig
+        | GridResnetObsEncoderConfig
+        | FlattenedObsEncoderConfig
     ) = Field(discriminator="obs_type")
     hidden_features: int
 

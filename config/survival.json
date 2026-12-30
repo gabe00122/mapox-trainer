@@ -27,7 +27,6 @@
           "num_heads": 8,
           "num_kv_heads": 1,
           "rope_max_wavelength": 10000,
-          "sliding_window": null,
           "type": "attention"
         }
       },
