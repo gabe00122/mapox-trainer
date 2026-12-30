@@ -23,7 +23,7 @@ def learning_rate_schedule(
 
 
 def weight_decay_mask(params):
-    """Weight decay is for the matrices: biases, norm scales, and sinks are left out."""
+    """Weight decay is for the matrices: biases and norm scales are left out."""
 
     def decide(path, x):
         names = _path_names(path)
@@ -109,9 +109,9 @@ EXCLUDE_TOP = {
     "obs_vec_head",
 }
 
-# leaf names that are not linear transformation matrices (even when 2D, such as
-# LinearGeneral QKV biases or per-head attention sinks)
-NO_DECAY_LEAVES = {"bias", "key_sink", "value_sink"}
+# leaf names that are not linear transformation matrices (such as
+# LinearGeneral QKV biases)
+NO_DECAY_LEAVES = {"bias"}
 
 # attention kernels are 3D, so they need explicit axes to be treated as one
 # matrix: q/k/v_proj are (d_model, heads, head_dim), out is (heads, head_dim, d_model)

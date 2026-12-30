@@ -69,7 +69,7 @@ class ModelReturn(NamedTuple):
     policy: distrax.Categorical
     carry: ModelCarry
     combined_obs_encoding: jax.Array
-    obs_vec: jax.Array
+    hidden: jax.Array
 
 
 class TransformerBlock(nnx.Module):
@@ -255,6 +255,125 @@ class ScalarEncoder(nnx.Module):
     def __call__(self, x: Float[Array, "*Lead"]) -> Float[Array, "*Lead O"]:
         return self.ff_block(jnp.expand_dims(x, axis=-1))
 
+class _AdaLNResBlock(nnx.Module):
+    """MAR / DiT-style AdaLN-Zero residual MLP block for flow denoising."""
+
+    def __init__(
+        self,
+        hidden_features: int,
+        mlp_features: int,
+        *,
+        ctx: ModuleContext,
+        rngs: nnx.Rngs,
+    ):
+        self.norm = nnx.LayerNorm(
+            hidden_features,
+            use_scale=False,
+            use_bias=False,
+            dtype=ctx.dtype,
+            param_dtype=ctx.param_dtype,
+            rngs=rngs,
+        )
+        self.ada_ln = nnx.Linear(
+            hidden_features,
+            3 * hidden_features,
+            dtype=ctx.dtype,
+            param_dtype=ctx.param_dtype,
+            kernel_init=nnx.initializers.zeros_init(),
+            bias_init=nnx.initializers.zeros_init(),
+            rngs=rngs,
+        )
+        self.fc1 = nnx.Linear(
+            hidden_features,
+            mlp_features,
+            dtype=ctx.dtype,
+            param_dtype=ctx.param_dtype,
+            kernel_init=ctx.kernel_init,
+            rngs=rngs,
+        )
+        self.fc2 = nnx.Linear(
+            mlp_features,
+            hidden_features,
+            dtype=ctx.dtype,
+            param_dtype=ctx.param_dtype,
+            kernel_init=ctx.kernel_init,
+            rngs=rngs,
+        )
+
+    def __call__(
+        self, x: Float[Array, "*Lead D"], cond: Float[Array, "*Lead D"]
+    ) -> Float[Array, "*Lead D"]:
+        shift, scale, gate = jnp.split(self.ada_ln(jax.nn.silu(cond)), 3, axis=-1)
+        h = self.norm(x) * (1.0 + scale) + shift
+        h = self.fc2(jax.nn.silu(self.fc1(h)))
+        return x + gate * h
+
+
+class FlowMlpHead(nnx.Module):
+    """Conditioned AdaLN-Zero residual MLP head predicting next-step x1 from (xt, cond)."""
+
+    def __init__(
+        self,
+        hidden_features: int,
+        mlp_features: int,
+        num_layers: int = 4,
+        *,
+        ctx: ModuleContext,
+        rngs: nnx.Rngs,
+    ):
+        self.in_proj = nnx.Linear(
+            hidden_features,
+            hidden_features,
+            dtype=ctx.dtype,
+            param_dtype=ctx.param_dtype,
+            kernel_init=ctx.kernel_init,
+            rngs=rngs,
+        )
+        self.blocks = nnx.List(
+            [
+                _AdaLNResBlock(hidden_features, mlp_features, ctx=ctx, rngs=rngs)
+                for _ in range(num_layers)
+            ]
+        )
+        self.final_norm = nnx.LayerNorm(
+            hidden_features,
+            use_scale=False,
+            use_bias=False,
+            dtype=ctx.dtype,
+            param_dtype=ctx.param_dtype,
+            rngs=rngs,
+        )
+        self.final_ada_ln = nnx.Linear(
+            hidden_features,
+            2 * hidden_features,
+            dtype=ctx.dtype,
+            param_dtype=ctx.param_dtype,
+            kernel_init=nnx.initializers.zeros_init(),
+            bias_init=nnx.initializers.zeros_init(),
+            rngs=rngs,
+        )
+        self.final_proj = nnx.Linear(
+            hidden_features,
+            hidden_features,
+            dtype=ctx.dtype,
+            param_dtype=ctx.param_dtype,
+            kernel_init=nnx.initializers.zeros_init(),
+            bias_init=nnx.initializers.zeros_init(),
+            rngs=rngs,
+        )
+
+    @typechecked
+    def __call__(
+        self, xt: Float[Array, "*Lead D"], cond: Float[Array, "*Lead D"]
+    ) -> Float[Array, "*Lead D"]:
+        h = self.in_proj(xt)
+        for block in self.blocks:
+            h = block(h, cond)
+        shift, scale = jnp.split(self.final_ada_ln(jax.nn.silu(cond)), 2, axis=-1)
+        h = self.final_norm(h) * (1.0 + scale) + shift
+        return self.final_proj(h)
+
+
 class TransformerActorCritic(nnx.Module):
     def __init__(
         self,
@@ -275,6 +394,7 @@ class TransformerActorCritic(nnx.Module):
             param_dtype=get_dtype(config.param_dtype),
             kernel_init=get_kernel_init(config.kernel_init),
         )
+        self.dtype = ctx.dtype
         norm = get_norm(config.norm)
 
         self.reward_encoder = ScalarEncoder(hidden_features, hidden_features, ctx=ctx, rngs=rngs)
@@ -349,13 +469,11 @@ class TransformerActorCritic(nnx.Module):
         else:
             self.value_head = MseHead(value_in_dim, value_config, rngs=rngs)
 
-        self.obs_vec_head = FFBlock(
-            hidden_features,
-            config.layer.feed_forward.size,
-            hidden_features,
-            config.layer.feed_forward.activation,
+        self.obs_vec_head = FlowMlpHead(
+            hidden_features=hidden_features,
+            mlp_features=hidden_features * 2,
+            num_layers=4,
             ctx=ctx,
-            zero_init_out=True,
             rngs=rngs,
         )
 
@@ -366,11 +484,26 @@ class TransformerActorCritic(nnx.Module):
         return self.obs_encoder(jnp.asarray(obs)) + self.reward_encoder(jnp.asarray(reward))
 
     @typechecked
+    def predict_next_obs(
+        self,
+        z: Float[Array, "B T D"],
+        actions: Integer[Array, "B T"],
+        xt: Float[Array, "B T D"],
+        flow_time: Float[Array, "B T"],
+    ) -> Float[Array, "B T D"]:
+        cond = (
+            z.astype(self.dtype)
+            + self.action_embedder.encode(jnp.asarray(actions))
+            + self.flow_time_encoder(jnp.asarray(flow_time))
+        )
+        return self.obs_vec_head(xt.astype(self.dtype), cond).astype(jnp.float32)
+
+    @typechecked
     def __call__(
         self,
         ts: TimeStep,
         inference: bool,
-        flow_time: Float[Array, "B T"],
+        flow_time: Float[Array, "B T"] | None = None,
         carry: ModelCarry | None = None,
         combined_obs_embed: Float[Array, "B T D"] | None = None,
     ) -> ModelReturn:
@@ -380,7 +513,7 @@ class TransformerActorCritic(nnx.Module):
             combined_obs_embed = self.encode_obs_raw(ts.obs, ts.reward)
             combined_obs_embed = self.obs_norm(combined_obs_embed)
 
-        x = combined_obs_embed + self.action_embedder.encode(jnp.asarray(ts.last_action)) + self.flow_time_encoder(jnp.asarray(flow_time))
+        x = combined_obs_embed + self.action_embedder.encode(jnp.asarray(ts.last_action))
         if ts.task_ids is not None and self.task_embedder is not None:
             x = x + self.task_embedder.encode(jnp.asarray(ts.task_ids))
 
@@ -415,13 +548,10 @@ class TransformerActorCritic(nnx.Module):
 
         value = self.value_head(prevalue)
 
-        # obs prediction head
-        obs_vec = self.obs_vec_head(x).astype(jnp.float32)
-
         return ModelReturn(
             value=value,
             policy=policy,
             carry=carry,
             combined_obs_encoding=combined_obs_embed,
-            obs_vec=obs_vec,
+            hidden=x,
         )

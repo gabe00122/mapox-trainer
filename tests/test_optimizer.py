@@ -283,21 +283,17 @@ class TestAttentionMuonDimNumbers:
         assert history["v_proj"]["kernel"] == expected_qkv
         assert history["out"]["kernel"] == expected_out
 
-        # 2D QKV biases and per-head attention sinks stay on AdamW without weight decay
+        # 2D QKV biases stay on AdamW without weight decay
         assert history["q_proj"]["bias"] is None
         assert history["k_proj"]["bias"] is None
         assert history["v_proj"]["bias"] is None
         assert history["out"]["bias"] is None
-        assert history["key_sink"] is None
-        assert history["value_sink"] is None
 
         decay = cast(dict[str, Any], weight_decay_mask(params))["layers"]["history"]
         assert decay["q_proj"]["kernel"] is True
         assert decay["q_proj"]["bias"] is False
         assert decay["k_proj"]["bias"] is False
         assert decay["v_proj"]["bias"] is False
-        assert decay["key_sink"] is False
-        assert decay["value_sink"] is False
 
         # verify the same exclusions hold on real nnx.State paths (which end in `.value`)
         state_params = {"layers": {"history": nnx.state(attn, nnx.Param)}}
@@ -305,12 +301,8 @@ class TestAttentionMuonDimNumbers:
         state_decay = cast(Any, weight_decay_mask(state_params))["layers"]["history"]
         assert state_dims["q_proj"]["kernel"].get_value() == expected_qkv
         assert state_dims["q_proj"]["bias"].get_value() is None
-        assert state_dims["key_sink"].get_value() is None
-        assert state_dims["value_sink"].get_value() is None
         assert state_decay["q_proj"]["kernel"].get_value() is True
         assert state_decay["q_proj"]["bias"].get_value() is False
-        assert state_decay["key_sink"].get_value() is False
-        assert state_decay["value_sink"].get_value() is False
 
     def test_flow_modules_use_adamw(self):
         params = {

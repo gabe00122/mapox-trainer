@@ -210,7 +210,7 @@ def ppo_loss(
         action_mask=batch_action_masks,
         task_ids=batch_task_ids,
     )
-    model_result = model(timestep, inference=False, flow_time=jnp.ones_like(batch_last_rewards))
+    model_result = model(timestep, inference=False)
     log_probs = model_result.policy.log_prob(batch_actions)
 
     value_loss = model_result.value.loss(batch_target).mean()
@@ -232,35 +232,43 @@ def ppo_loss(
         hypers.vf_coef * value_loss + actor_loss + hypers.entropy_coef * entropy_loss
     )
 
-    # flow loss
+    # next-state flow loss: single transformer pass + 4-layer AdaLN-Zero ResMLP head
     flow_loss = jnp.array(0.0)
     if hypers.flow_coef > 0.0:
         flow_key, x0_key = jax.random.split(rng)
-        flow_time = jax.nn.sigmoid(
-            jax.random.normal(flow_key, batch_last_rewards.shape, dtype=jnp.float32)
-            * 0.8
-            - 0.8
-        )
+        if hypers.flow_time_mode == "zero":
+            flow_time = jnp.zeros(
+                batch_last_rewards[:, 1:].shape, dtype=jnp.float32
+            )
+        else:
+            flow_time = jax.nn.sigmoid(
+                jax.random.normal(
+                    flow_key, batch_last_rewards[:, 1:].shape, dtype=jnp.float32
+                )
+                * 0.8
+                - 0.8
+            )
         if hypers.flow_ema_decay > 0.0 and ema_encoder is not None:
             x1 = jax.lax.stop_gradient(
-                ema_encoder(batch_obs, batch_last_rewards)
+                ema_encoder(batch_obs[:, 1:], batch_last_rewards[:, 1:])
             ).astype(jnp.float32)
         else:
-            x1 = jax.lax.stop_gradient(model_result.combined_obs_encoding).astype(
-                jnp.float32
-            )
+            x1 = jax.lax.stop_gradient(
+                model_result.combined_obs_encoding[:, 1:]
+            ).astype(jnp.float32)
         x0 = jax.random.normal(x0_key, x1.shape, dtype=jnp.float32)
         t = flow_time[..., None]
         xt = (1.0 - t) * x0 + t * x1
-        obs_pred_model_result = model(
-            timestep,
-            inference=False,
+        obs_pred = model.predict_next_obs(
+            z=model_result.hidden[:, :-1],
+            actions=batch_actions[:, :-1],
+            xt=xt,
             flow_time=flow_time,
-            carry=model_result.carry,
-            combined_obs_embed=xt.astype(model_result.combined_obs_encoding.dtype),
         )
         denom = jnp.maximum(1.0 - t, 0.05)
-        flow_loss = jnp.mean(jnp.square((x1 - obs_pred_model_result.obs_vec) / denom))
+        per_step_loss = jnp.mean(jnp.square((x1 - obs_pred) / denom), axis=-1)
+        valid = (~rollout.next_terminated[:, :-1]).astype(jnp.float32)
+        flow_loss = jnp.sum(per_step_loss * valid) / jnp.maximum(jnp.sum(valid), 1.0)
         total_loss = total_loss + hypers.flow_coef * flow_loss
 
     logs = {

@@ -269,7 +269,6 @@ class GridResnetObsEncoder(nnx.Module):
         self._config = config
         self.dtype = ctx.dtype
         self.params_dtype = ctx.param_dtype
-        self.remat = config.remat
 
         h, w, _ = obs_spec.shape
         self.num_classes = (
@@ -348,34 +347,25 @@ class GridResnetObsEncoder(nnx.Module):
             rngs=rngs,
         )
 
-    def _run_trunk(self, x: Float[Array, "N H W E"]) -> Float[Array, "N D"]:
+    def _run_trunk(
+        self, x: Float[Array, "*Lead H W E"]
+    ) -> Float[Array, "*Lead D"]:
         x = self.stem(x)
         for block in self.blocks:
             x = block(x)
         x = jax.nn.gelu(self.out_norm(x))
-        x = x.reshape(x.shape[0], -1)
+        x = rearrange(x, "... w h d -> ... (w h d)")
         return self.out_proj(x)
 
     @typechecked
     def __call__(self, x: Integer[Array, "*Lead H W 1"]) -> Float[Array, "*Lead D"]:
         assert x.shape[-1] == 1
-        lead_shape = x.shape[:-3]
-        h, w = x.shape[-3], x.shape[-2]
 
         emb = embedding_lookup(self.embedding[...], x[..., 0], self.dtype)
         if self.pos_embed is not None:
             emb = emb + self.pos_embed[...].astype(self.dtype)
 
-        emb_flat = emb.reshape(-1, h, w, emb.shape[-1])
-        if self.remat:
-            graphdef, state = nnx.split(self)
-            out = jax.checkpoint(
-                lambda s, inp: nnx.merge(graphdef, s)._run_trunk(inp)
-            )(state, emb_flat)
-        else:
-            out = self._run_trunk(emb_flat)
-
-        return out.reshape(*lead_shape, out.shape[-1])
+        return self._run_trunk(emb)
 
 
 class FlattenedObsEncoder(nnx.Module):

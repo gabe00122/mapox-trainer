@@ -23,7 +23,6 @@ class GridResnetObsEncoderConfig(BaseModel):
     embedding_dim: int = 32
     learned_embeddings: bool = True
     pos_embedding: bool = True
-    remat: bool = True
 
     @model_validator(mode="after")
     def _validate_stages(self) -> "GridResnetObsEncoderConfig":
@@ -31,8 +30,12 @@ class GridResnetObsEncoderConfig(BaseModel):
             raise ValueError("channels must be non-empty")
         if len(self.channels) != len(self.blocks_per_stage):
             raise ValueError("channels and blocks_per_stage must have the same length")
-        if any(b < 1 for b in self.blocks_per_stage):
-            raise ValueError("blocks_per_stage entries must be >= 1")
+        if any(b < 0 for b in self.blocks_per_stage):
+            raise ValueError("blocks_per_stage entries must be >= 0")
+        if sum(self.blocks_per_stage) < 1:
+            raise ValueError("blocks_per_stage must contain at least one block")
+        if any(b < 1 for b in self.blocks_per_stage[1:]):
+            raise ValueError("downsampling stages (index >= 1) must have >= 1 block")
         return self
 
 
@@ -170,6 +173,7 @@ class PPOConfig(BaseModel):
 
     flow_coef: float = 0.0
     flow_ema_decay: float = Field(default=0.0, ge=0.0, lt=1.0)
+    flow_time_mode: Literal["jit", "zero"] = "jit"
 
 
 class LearnerConfig(BaseModel):
