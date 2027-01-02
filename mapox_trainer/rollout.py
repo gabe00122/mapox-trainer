@@ -67,31 +67,6 @@ def lambda_returns(
     return jnp.swapaxes(returns, 0, 1)
 
 
-@typechecked
-def discounted_episode_return(
-    rewards: Float[Array, "B T"], next_terminated: Bool[Array, "B T"], discount: float
-) -> Float[Array, ""]:
-    """Mean discounted return measured from the first turn of each episode.
-
-    Built from rewards alone: lambda=1 over a zero value function, so nothing is
-    bootstrapped. An episode starts on turn 0 and on every turn that follows a
-    termination, so a rollout holding several episodes per agent averages over
-    all of them.
-    """
-    batch_size, trajectory_length = rewards.shape
-    returns = lambda_returns(
-        rewards,
-        next_terminated,
-        jnp.zeros((batch_size, trajectory_length + 1), dtype=rewards.dtype),
-        discount,
-        gae_lambda=1.0,
-    )
-    starts = jnp.concatenate(
-        [jnp.ones_like(next_terminated[:, :1]), next_terminated[:, :-1]], axis=1
-    )
-    return jnp.sum(returns, where=starts) / jnp.sum(starts)
-
-
 class Rollout:
     def __init__(
         self,
