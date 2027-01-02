@@ -1,16 +1,9 @@
-from datetime import UTC, datetime
 from typing import Any, overload
 
 import jax
 from einops import rearrange
 from flax import nnx
-from jax import numpy as jnp
-from jax.typing import ArrayLike
 from mapox import TimeStep
-
-
-def generate_unique_token() -> str:
-    return datetime.now(tz=UTC).strftime("%Y%m%d%H%M%S")
 
 
 # Taken from pandas
@@ -129,11 +122,6 @@ def format_count(n: float) -> str:
     else:
         # Format for billions (B).
         return f"{n / 1_000_000_000:.2f}B"
-
-
-def lerp(a: ArrayLike, b: ArrayLike, progress: ArrayLike) -> jax.Array:
-    a, b, progress = jnp.asarray(a), jnp.asarray(b), jnp.asarray(progress)
-    return a + progress * (b - a)
 
 
 def add_seq_dim(ts: TimeStep):

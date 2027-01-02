@@ -55,7 +55,7 @@ to GitHub without the user's approval. With no `local` backlink, skip the
   with the selected base commit.
 - For changes to trainer code, tests, scripts, training configs, or Python
   dependencies and toolchain files (including `pyproject.toml`, `uv.lock`,
-  `requirements.txt`, and `.python-version`), run
+  and `.python-version`), run
   `JAX_PLATFORMS=cpu uv run --locked pytest` from the repository root.
   `uv` uses the project's Python version and installs the dev group with
   pytest. The CPU suite does not require CUDA or TPU extras.

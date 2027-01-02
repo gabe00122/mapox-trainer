@@ -48,6 +48,8 @@ def get_dtype(dtype_str: str) -> DTypeLike:
             return jnp.float32
         case "bfloat16":
             return jnp.bfloat16
+        case "float16":
+            return jnp.float16
         case _:
             raise ValueError(f"Unknown dtype: {dtype_str}")
 

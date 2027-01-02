@@ -3,7 +3,6 @@ import numpy as np
 import pygame
 from craftax.craftax.constants import (  # ty: ignore[unresolved-import]
     BLOCK_PIXEL_SIZE_HUMAN,
-    Achievement,
 )
 from craftax.craftax.play_craftax import (  # ty: ignore[unresolved-import]
     CraftaxRenderer,
@@ -19,15 +18,7 @@ from mapox_trainer.envs.third_party.craftax_wrapper import (
 )
 from mapox_trainer.experiment import Experiment
 from mapox_trainer.model.network import TransformerActorCritic
-from mapox_trainer.train import add_seq_dim
-
-
-def print_new_achievements(old_achievements, new_achievements):
-    for i in range(len(old_achievements)):
-        if old_achievements[i] == 0 and new_achievements[i] == 1:
-            print(
-                f"{Achievement(i).name} ({new_achievements.sum()}/{len(Achievement)})"
-            )
+from mapox_trainer.util import add_seq_dim
 
 
 def main(name: str, base_dir: str = "results", seed: int = 121):
@@ -59,8 +50,6 @@ def main(name: str, base_dir: str = "results", seed: int = 121):
         env._env, env._env_params, pixel_render_size=pixel_render_size
     )
     renderer.render(env_state.cstate)
-
-    # step_fn = jax.jit(env.step)
 
     @nnx.jit
     def step(timestep, kv_cache, env_state, rngs):

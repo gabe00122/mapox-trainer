@@ -1,7 +1,7 @@
 """Export a trained TransformerActorCritic for the rust `mapox-burn` crate.
 
 `uv run scripts/export_burn_policy.py <run>` loads the run's latest checkpoint
-(like `demo_policy.py` does) and writes `results/<run>/burn/policy.safetensors`:
+(like `play.py` does) and writes `results/<run>/burn/policy.safetensors`:
 every `nnx.Param` leaf (float32, or `--dtype float16`/`bfloat16` to halve the
 file for the web build) under its dotted state path, in the raw JAX layout (the rust loader owns all layout conversion), with the model config, env
 config and specs embedded as JSON strings in the safetensors metadata:
@@ -99,8 +99,8 @@ def export_run(args: argparse.Namespace) -> None:
             raise SystemExit(
                 f"could not restore {experiment.unique_token}: {err}\n"
                 "shape mismatches here usually mean the run was trained on "
-                "the JAX env (4 observation channels) rather than with "
-                "`pmarl train --rust-env` (1 channel)."
+                "a JAX env (4 observation channels) rather than a rust_* "
+                "env (1 channel)."
             ) from err
 
     out = (

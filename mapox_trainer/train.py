@@ -6,7 +6,7 @@ from typing import cast
 import jax
 import jax.numpy as jnp
 from flax import nnx
-from jaxtyping import Array, Float, Float32, Integer
+from jaxtyping import Array, Float, Float32
 from mapox import Environment, TimeStep
 from rich.console import Console
 from rich.progress import track
@@ -145,7 +145,6 @@ def ppo_loss(
     model: TransformerActorCritic,
     rollout: RolloutState,
     hypers: PPOConfig,
-    progress: Float[Array, ""],
 ) -> tuple[Float[Array, ""], dict[str, Float[Array, ""]]]:
     batch_obs = rollout.obs
     batch_target = rollout.targets
@@ -217,7 +216,6 @@ def train(
     model: TransformerActorCritic,
     optimizer: nnx.Optimizer,
     rngs: nnx.Rngs,
-    step: Integer[Array, ""],
     rollout: Rollout,
     env: Environment,
     config: Config,
@@ -225,34 +223,33 @@ def train(
     hypers = config.learner.trainer
 
     @partial(nnx.grad, has_aux=True)
-    def _vec_grad(model, rollout_state, progress):
-        return ppo_loss(model, rollout_state, hypers, progress)
+    def _vec_grad(model, rollout_state):
+        return ppo_loss(model, rollout_state, hypers)
 
     def _minibatch_step(carry, rollout_state):
-        model, optimizer, logs, progress = carry
-        grad, step_logs = _vec_grad(model, rollout_state, progress)
+        model, optimizer, logs = carry
+        grad, step_logs = _vec_grad(model, rollout_state)
 
         optimizer.update(model, grad)
         logs = jax.tree.map(lambda x, y: x + y, logs, step_logs)
 
-        return (model, optimizer, logs, progress)
+        return (model, optimizer, logs)
 
     def _epoch_step(i, x):
-        model, optimizer, rollout_state, logs, rngs, progress = x
+        model, optimizer, rollout_state, logs, rngs = x
 
         minibatch_rng = rngs.shuffle()
         minibatch_rollout_state = rollout.create_minibatches(
             rollout_state, hypers.minibatch_count, minibatch_rng
         )
-        model, optimizer, logs, progress = nnx.scan(
+        model, optimizer, logs = nnx.scan(
             _minibatch_step, in_axes=(nnx.Carry, 0), out_axes=nnx.Carry
-        )((model, optimizer, logs, progress), minibatch_rollout_state)
+        )((model, optimizer, logs), minibatch_rollout_state)
 
-        return model, optimizer, rollout_state, logs, rngs, progress
+        return model, optimizer, rollout_state, logs, rngs
 
     def _global_step(i, x):
-        model, optimizer, logs, env_logs, rngs, step_value = x
-        progress = step_value / config.update_steps
+        model, optimizer, logs, env_logs, rngs = x
 
         rollout_state, env_log_update, rngs = evaluate(
             model,
@@ -261,7 +258,7 @@ def train(
             env,
             hypers,
         )
-        model, optimizer, rollout_state, logs, rngs, _ = nnx.fori_loop(
+        model, optimizer, rollout_state, logs, rngs = nnx.fori_loop(
             0,
             hypers.epoch_count,
             _epoch_step,
@@ -271,22 +268,21 @@ def train(
                 rollout_state,
                 logs,
                 rngs,
-                progress,
             ),
         )
 
         env_logs = jax.tree.map(lambda x, y: x + y, env_logs, env_log_update)
 
-        return model, optimizer, logs, env_logs, rngs, step_value + 1
+        return model, optimizer, logs, env_logs, rngs
 
     logs = create_training_logs()
     env_logs = env.create_placeholder_logs()
 
-    model, optimizer, logs, env_logs, rngs, step = nnx.fori_loop(
+    model, optimizer, logs, env_logs, rngs = nnx.fori_loop(
         0,
         config.updates_per_jit,
         _global_step,
-        init_val=(model, optimizer, logs, env_logs, rngs, step),
+        init_val=(model, optimizer, logs, env_logs, rngs),
     )
 
     logs = jax.tree.map(
@@ -297,13 +293,7 @@ def train(
     )
     env_logs = jax.tree.map(lambda x: x / config.updates_per_jit, env_logs)
 
-    return model, optimizer, rngs, step, {"algo": logs, "env": env_logs}
-
-
-def replicate_model(optimizer, sharding):
-    state = nnx.state(optimizer)
-    state = jax.device_put(state, sharding)
-    nnx.update(optimizer, state)
+    return model, optimizer, rngs, {"algo": logs, "env": env_logs}
 
 
 def print_run_summary(
@@ -335,10 +325,6 @@ def print_run_summary(
         value = float(value)
         table.add_row(key, f"{value:.4f}")
     console.print(table)
-
-
-def block_all(xs):
-    return jax.tree_util.tree_map(lambda x: x.block_until_ready(), xs)
 
 
 def load_init_weights(model: nnx.Module, experiment: Experiment):
@@ -401,7 +387,7 @@ def train_run(experiment: Experiment):
 
     rngs = nnx.Rngs(default=jax.random.PRNGKey(experiment.default_seed))
 
-    jitted_train = nnx.jit(train, static_argnums=(4, 5, 6))
+    jitted_train = nnx.jit(train, static_argnums=(3, 4, 5))
 
     env_steps_per_update = (
         batch_size
@@ -425,12 +411,11 @@ def train_run(experiment: Experiment):
     run_start_time = time.time()
     logs = None
 
-    step = jnp.asarray(0, dtype=jnp.int32)
     for i in track(range(outer_updates), description="Training", console=console):
         start_time = time.time()
 
-        model, optimizer, rngs, step, logs = jitted_train(
-            model, optimizer, rngs, step, rollout, env, experiment.config
+        model, optimizer, rngs, logs = jitted_train(
+            model, optimizer, rngs, rollout, env, experiment.config
         )
         rust_logs = env.consume_metrics()
         logs["env"] = rust_logs

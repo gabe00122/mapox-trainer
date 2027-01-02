@@ -9,7 +9,6 @@ from mapox.envs.rust_env_numpy import RustEnvConfig, RustEnvNumpy, RustVideoConf
 from mapox.rust_play import rust_enjoy
 from pydantic import TypeAdapter
 
-# from mapox.play import enjoy
 from mapox_trainer.checkpointer import Checkpointer
 from mapox_trainer.constants import index_type
 from mapox_trainer.envs import create_env_factory
@@ -116,4 +115,3 @@ def play_from_run(
 
     agent = MapoxAgent(experiment, env, config.max_env_steps, env.num_tasks, rngs)
     rust_enjoy(cast(RustEnvNumpy, env), experiment.config.max_env_steps, seed, agent)
-    # run_ascii(cast(RustEnvNumpy, env), agent, experiment.config.max_env_steps, 0)

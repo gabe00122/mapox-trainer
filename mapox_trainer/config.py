@@ -133,9 +133,10 @@ class LoggerConfig(BaseModel):
 
     use_console: bool = True
     use_tb: bool = False
+    use_jsonl: bool = True
+    # kept so older config files still validate; these loggers were removed
     use_neptune: bool = False
     use_wandb: bool = False
-    use_jsonl: bool = True
 
 
 class OptimizerConfig(BaseModel):

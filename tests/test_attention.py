@@ -109,6 +109,27 @@ class TestAttentionBlock:
         assert out.shape == (1, 4, 32)
 
 
+def test_default_attention_impl_respects_dtype(monkeypatch):
+    """cuDNN attention only supports 16-bit queries; float32 must use XLA."""
+    monkeypatch.setattr(jax, "default_backend", lambda: "gpu")
+
+    def impl(dtype):
+        return AttentionBlock(
+            32,
+            AttentionConfig(num_heads=4, num_kv_heads=4, head_dim=8),
+            max_seq_length=8,
+            ctx=ModuleContext(
+                dtype=dtype,
+                param_dtype=jnp.float32,
+                kernel_init=nnx.initializers.normal(),
+            ),
+            rngs=nnx.Rngs(default=0),
+        ).attention_impl
+
+    assert impl(jnp.float32) == "xla"
+    assert impl(jnp.bfloat16) == "cudnn"
+
+
 class TestKVCache:
     def test_initialize_carry_shape(self):
         attn = make_attention(max_seq_length=16, num_kv_heads=2, head_dim=8)
@@ -186,4 +207,6 @@ class TestKVCache:
             outs.append(out_t)
         out_infer = jnp.concatenate(outs, axis=1)
 
-        assert jnp.allclose(out_train, out_infer, atol=1e-5)
+        # GPU matmuls in float32 use reduced precision, so causal full-sequence
+        # attention and cached single-token attention differ by a few 1e-4
+        assert jnp.allclose(out_train, out_infer, atol=1e-3)

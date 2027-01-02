@@ -33,13 +33,19 @@ class AttentionBlock(nnx.Module):
 
         self.d_model = d_model
         self.max_seq_length = max_seq_length
-        self.attention_impl: Literal["xla", "cudnn"] = (
-            attention_impl
-            if attention_impl is not None
-            else ("cudnn" if jax.default_backend() == "gpu" else "xla")
-        )
         self.dtype = ctx.dtype
         self.param_dtype = ctx.param_dtype
+        if attention_impl is None:
+            # cuDNN fused attention accepts half/8-bit queries only, so the
+            # float32 default model has to use the XLA implementation
+            cudnn_dtypes = (jnp.dtype(jnp.bfloat16), jnp.dtype(jnp.float16))
+            attention_impl = (
+                "cudnn"
+                if jax.default_backend() == "gpu"
+                and jnp.dtype(self.dtype) in cudnn_dtypes
+                else "xla"
+            )
+        self.attention_impl: Literal["xla", "cudnn"] = attention_impl
 
         if self.d_model % self._config.num_heads != 0:
             raise ValueError(

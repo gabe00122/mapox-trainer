@@ -16,7 +16,6 @@ Blog Posts:
 * **Custom Environments**: Includes several challenging MARL environments designed to test memory and coordination.
 * **PPO Implementation**: A clean and efficient Proximal Policy Optimization (PPO) implementation.
 * **Multi-task training**: One model can be trained on multiple environments simultaneously with unique task ID embeddings.
-* **Snapshot League self play**: Policy snapshots can be rotated into the opponent pool during training.
 * **League Evaluations**: The checkpoints of any number of runs are compared by playing them together in one shared batch, as each other's random teammates and opponents.
 * **Discretized Value Functions**: Option to either minimize MSE or HL-Gauss discretized values.
 
@@ -26,7 +25,7 @@ Blog Posts:
 
 ### Prerequisites
 
-* Python 3.13+
+* Python 3.14+
 * [uv](https://github.com/astral-sh/uv) (a fast Python package installer and resolver)
 * [FFmpeg](https://ffmpeg.org/) (required for recording videos)
 
@@ -113,7 +112,7 @@ Training is configured via JSON files. See `config/` for examples. The key secti
 | `init_from` | Name of a run to copy the starting weights from (default: none) |
 | `max_env_steps` | Maximum steps per episode |
 | `update_steps` | Total number of PPO updates to run |
-| `num_checkpoints` | Number of model checkpoints to save during training (default: 50) |
+| `num_checkpoints` | Number of model checkpoints to save during training (default: 5) |
 
 **Model** (`learner.model`)
 | Field | Description |
